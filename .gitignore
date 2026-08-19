@@ -1,0 +1,26 @@
+node_modules
+.next
+out
+dist
+coverage
+*.log
+.DS_Store
+.venv
+__pycache__
+.pytest_cache
+*.pyc
+*.tsbuildinfo
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime databases and user-generated media
+*.db
+*.sqlite
+*.sqlite3
+/data/
+/frame/
+/test-media/
+/services/api/data/
