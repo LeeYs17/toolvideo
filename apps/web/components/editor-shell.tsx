@@ -5,7 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClient, type MediaAssetRecord, type ProjectRecord, type TimelinePayload, type UploadProgress } from '@/lib/api-client';
 import { addMediaAssetToTimeline } from '@/lib/timeline-domain';
 import { buildMediaFileUrl, buildMediaThumbnailUrl, getMediaPreviewKind, shouldReplacePreview } from '@/lib/media-preview';
-import { findActiveClip, sourceTimeFromTimelineTime } from '@/lib/timeline-time';
+import { findActiveVisualClip, sourceTimeFromTimelineTime } from '@/lib/timeline-time';
 import { useProjectStore } from '@/store/project-store';
 import { useTimelineStore } from '@/store/timeline-store';
 import { usePlaybackStore } from '@/store/playback-store';
@@ -65,9 +65,6 @@ export function EditorShell() {
   }, [activeProjectId]);
 
   useEffect(() => {
-    if (!selectedMediaId && mediaList.length > 0) {
-      setSelectedMediaId(mediaList[0].id);
-    }
     if (selectedMediaId && !mediaList.some((item) => item.id === selectedMediaId)) {
       setSelectedMediaId(mediaList[0]?.id ?? null);
     }
@@ -85,7 +82,7 @@ export function EditorShell() {
 
   const activeClip = useMemo(() => {
     if (!timeline) return null;
-    return findActiveClip(
+    return findActiveVisualClip(
       timeline.tracks.flatMap((track) => track.items),
       playbackState.currentTime,
     );
@@ -97,6 +94,10 @@ export function EditorShell() {
       setSelectedMediaId(activeMediaId);
     }
   }, [activeClip?.mediaAssetId, playbackState.isPlaying, selectedMediaId]);
+
+  const handleTimelineSeek = (time: number) => {
+    setSelectedMediaId(resolveActiveVisualMediaId(timeline, time));
+  };
 
   useEffect(() => {
     const player = previewVideoRef.current;
@@ -184,6 +185,7 @@ export function EditorShell() {
     setProject(projectResult.data);
     setTimeline(timelineResult.data);
     setMediaList(mediaResult.data);
+    setSelectedMediaId(mediaResult.data[0]?.id ?? null);
     setActiveProjectId(projectId);
     setSaveState('saved', null);
     
@@ -256,6 +258,7 @@ export function EditorShell() {
       }
 
       await refreshMedia(activeProjectId);
+      setSelectedMediaId(result.data.id);
       setSaveState('saved', null);
     }
   };
@@ -447,8 +450,8 @@ export function EditorShell() {
         </div>
       </aside>
 
-      <div className="flex flex-1 flex-col">
-        <div className="flex flex-1 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-w-0 flex-1 overflow-hidden">
           <section className="flex-1 border-r border-slate-800 bg-slate-950/70 p-4">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-medium uppercase tracking-[0.2em] text-slate-400">Preview</h2>
@@ -497,6 +500,7 @@ export function EditorShell() {
             mediaAssetMap={Object.fromEntries(mediaList.map((m) => [m.id, m]))}
             onZoom={setPixelsPerSecond}
             pixelsPerSecond={pixelsPerSecond}
+            onSeek={handleTimelineSeek}
           />
 
           {/* Media Library Panel */}
@@ -554,7 +558,16 @@ export function shouldFollowActiveClip(
   activeMediaId: string | null | undefined,
   selectedMediaId: string | null,
 ): boolean {
-  return isPlaying && Boolean(activeMediaId) && activeMediaId !== selectedMediaId;
+  return isPlaying && activeMediaId !== selectedMediaId;
+}
+
+export function resolveActiveVisualMediaId(timeline: TimelinePayload | null, time: number): string | null {
+  if (!timeline) return null;
+  const visualClip = findActiveVisualClip(
+    timeline.tracks.flatMap((track) => track.items),
+    time,
+  );
+  return visualClip?.mediaAssetId ?? null;
 }
 
 export function saveStateText(state: string) {

@@ -10,9 +10,10 @@ export type TimelinePanelProps = {
   mediaAssetMap: Record<string, { id: string; original_name: string }>;
   onZoom: (pixelsPerSecond: number) => void;
   pixelsPerSecond: number;
+  onSeek?: (time: number) => void;
 };
 
-export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond }: TimelinePanelProps) {
+export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }: TimelinePanelProps) {
   const { timeline } = useTimelineStore();
   const {
     currentTime,
@@ -57,7 +58,10 @@ export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond }: Timeli
       selectedClipId={selectedClipId}
       selectedTrackId={selectedTrackId}
       mediaAssetMap={mediaAssetMap}
-      onSeek={seek}
+      onSeek={(time) => {
+        seek(time);
+        onSeek?.(usePlaybackStore.getState().currentTime);
+      }}
       onSelectClip={selectClip}
       onSelectTrack={selectTrack}
       onZoom={onZoom}

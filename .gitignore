@@ -3,6 +3,8 @@ node_modules
 out
 dist
 coverage
+**/test-results/
+**/playwright-report/
 *.log
 .DS_Store
 .venv
@@ -23,4 +25,5 @@ __pycache__
 /data/
 /frame/
 /test-media/
+/test-runtime/
 /services/api/data/

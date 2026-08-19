@@ -4,9 +4,12 @@ import {
   pixelsToSeconds,
   clampTime,
   formatTimelineTime,
+  formatRulerTime,
   calculateTimelineDuration,
   chooseRulerInterval,
+  calculateRulerTicks,
   findActiveClip,
+  findActiveVisualClip,
   sourceTimeFromTimelineTime,
   calculateFitZoom,
 } from './timeline-time';
@@ -123,13 +126,13 @@ describe('timeline time utilities', () => {
   describe('chooseRulerInterval', () => {
     it('chooses appropriate interval based on zoom', () => {
       const low = chooseRulerInterval(10); // Very zoomed out
-      expect(low.majorSeconds).toBeGreaterThanOrEqual(10);
+      expect(low.majorSeconds).toBe(10);
 
       const mid = chooseRulerInterval(50); // Normal
-      expect(mid.majorSeconds).toBeLessThanOrEqual(mid.majorSeconds);
+      expect(mid.majorSeconds).toBe(5);
 
       const high = chooseRulerInterval(200); // Zoomed in
-      expect(high.majorSeconds).toBeLessThanOrEqual(high.majorSeconds);
+      expect(high.majorSeconds).toBe(0.5);
     });
 
     it('returns fallback for extreme zoom', () => {
@@ -147,6 +150,42 @@ describe('timeline time utilities', () => {
     it('handles invalid zoom inputs', () => {
       expect(chooseRulerInterval(0)).toEqual({ majorSeconds: 10, minorCount: 4 });
       expect(chooseRulerInterval(Number.NaN)).toEqual({ majorSeconds: 10, minorCount: 4 });
+    });
+  });
+
+  describe('formatRulerTime', () => {
+    it('shows fractional labels only for sub-second ruler intervals', () => {
+      expect(formatRulerTime(0.5, 0.5)).toBe('00:00.5');
+      expect(formatRulerTime(1.5, 0.5)).toBe('00:01.5');
+      expect(formatRulerTime(1.5, 1)).toBe('00:01');
+    });
+  });
+
+  describe('calculateRulerTicks', () => {
+    it('covers small and wide viewports without a fixed width assumption', () => {
+      const small = calculateRulerTicks(60, 50, 0, 320);
+      const wide = calculateRulerTicks(60, 50, 0, 1800);
+      expect(small.at(-1)?.time).toBeLessThan(wide.at(-1)?.time ?? 0);
+      expect(wide.some((tick) => tick.time > 24)).toBe(true);
+    });
+
+    it('responds to scroll and zoom', () => {
+      const scrolled = calculateRulerTicks(120, 20, 800, 600);
+      const zoomed = calculateRulerTicks(120, 200, 800, 600);
+      expect(scrolled[0].time).toBeGreaterThan(0);
+      expect(zoomed[0].time).toBeLessThan(scrolled[0].time);
+      expect(zoomed[1].time - zoomed[0].time).toBeLessThan(scrolled[1].time - scrolled[0].time);
+    });
+
+    it('handles empty timelines and invalid widths safely', () => {
+      expect(calculateRulerTicks(0, 50, 0, 500).length).toBeGreaterThan(0);
+      expect(calculateRulerTicks(10, 50, 0, 0)).toEqual([]);
+      expect(calculateRulerTicks(10, 50, 0, Number.NaN)).toEqual([]);
+    });
+
+    it('bounds tick generation for extreme inputs', () => {
+      expect(calculateRulerTicks(1_000_000, 500, 0, 1_000_000).length).toBeLessThanOrEqual(10_000);
+      expect(calculateRulerTicks(10, -1, 0, 500)).toEqual([]);
     });
   });
 
@@ -179,6 +218,26 @@ describe('timeline time utilities', () => {
       const items = [{ id: '1', timelineStart: 0, timelineEnd: 5 }];
       expect(findActiveClip(items as any, 5)).toBeNull();
       expect(findActiveClip(items as any, 4.9)?.id).toBe('1');
+    });
+  });
+
+  describe('findActiveVisualClip', () => {
+    it('ignores overlapping audio clips', () => {
+      const items = [
+        { id: 'audio', mediaType: 'audio', timelineStart: 0, timelineEnd: 10 },
+        { id: 'video', mediaType: 'video', timelineStart: 0, timelineEnd: 10 },
+      ];
+      expect(findActiveVisualClip(items, 5)?.id).toBe('video');
+    });
+
+    it('switches between video and image and respects exclusive ends', () => {
+      const items = [
+        { id: 'video', mediaType: 'video', timelineStart: 0, timelineEnd: 5 },
+        { id: 'image', mediaType: 'image', timelineStart: 5, timelineEnd: 10 },
+      ];
+      expect(findActiveVisualClip(items, 4.99)?.id).toBe('video');
+      expect(findActiveVisualClip(items, 5)?.id).toBe('image');
+      expect(findActiveVisualClip(items, 10)).toBeNull();
     });
   });
 

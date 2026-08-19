@@ -18,12 +18,12 @@ from app.schemas import ProjectCreate, ProjectUpdate, TimelinePutRequest
 
 app = FastAPI(title="AI Video Editor API", version="0.1.0")
 from fastapi.middleware.cors import CORSMiddleware
+
+default_cors_origins = 'http://localhost:3000,http://127.0.0.1:3000'
+cors_origins = [origin.strip() for origin in os.getenv('CORS_ORIGINS', default_cors_origins).split(',') if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-    ],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=['*'],
     allow_headers=['*'],

@@ -69,6 +69,13 @@ export type RulerInterval = {
   minorCount: number; // minor ticks per major interval
 };
 
+export type RulerTick = {
+  time: number;
+  isMajor: boolean;
+};
+
+const MAX_RULER_TICKS = 10_000;
+
 export function chooseRulerInterval(pixelsPerSecond: number, minPixelsBetweenLabels: number = 80): RulerInterval {
   if (!Number.isFinite(pixelsPerSecond) || pixelsPerSecond <= 0 || !Number.isFinite(minPixelsBetweenLabels) || minPixelsBetweenLabels <= 0) {
     return { majorSeconds: 10, minorCount: 4 };
@@ -100,6 +107,51 @@ export function chooseRulerInterval(pixelsPerSecond: number, minPixelsBetweenLab
   return { majorSeconds: 600, minorCount: 4 };
 }
 
+export function formatRulerTime(seconds: number, intervalSeconds: number): string {
+  const base = formatTimelineTime(seconds);
+  if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(intervalSeconds) || intervalSeconds >= 1) {
+    return base;
+  }
+  return `${base}.${Math.floor((seconds % 1) * 10 + 1e-6)}`;
+}
+
+export function calculateRulerTicks(
+  duration: number,
+  pixelsPerSecond: number,
+  scrollLeft: number,
+  viewportWidth: number,
+): RulerTick[] {
+  if (
+    !Number.isFinite(pixelsPerSecond) || pixelsPerSecond <= 0 ||
+    !Number.isFinite(viewportWidth) || viewportWidth <= 0
+  ) {
+    return [];
+  }
+
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const safeScrollLeft = Number.isFinite(scrollLeft) && scrollLeft > 0 ? scrollLeft : 0;
+  const interval = chooseRulerInterval(pixelsPerSecond);
+  const ticksPerMajor = interval.minorCount + 1;
+  const minorInterval = interval.majorSeconds / ticksPerMajor;
+  const visibleStart = Math.max(0, safeScrollLeft / pixelsPerSecond - interval.majorSeconds);
+  const visibleEnd = Math.min(
+    safeDuration + interval.majorSeconds,
+    (safeScrollLeft + viewportWidth) / pixelsPerSecond + interval.majorSeconds,
+  );
+  const firstTickIndex = Math.max(0, Math.floor(visibleStart / minorInterval));
+  const lastTickIndex = Math.ceil(visibleEnd / minorInterval);
+  const result: RulerTick[] = [];
+
+  for (let index = firstTickIndex; index <= lastTickIndex && result.length < MAX_RULER_TICKS; index += 1) {
+    result.push({
+      time: index * minorInterval,
+      isMajor: index % ticksPerMajor === 0,
+    });
+  }
+
+  return result;
+}
+
 export function findActiveClip<T extends { id: string; timelineStart?: number | null; timelineEnd?: number | null; mediaAssetId?: string | null }>(
   trackItems: T[],
   currentTime: number,
@@ -117,6 +169,21 @@ export function findActiveClip<T extends { id: string; timelineStart?: number | 
   }
 
   return null;
+}
+
+export function findActiveVisualClip<
+  T extends {
+    id: string;
+    timelineStart?: number | null;
+    timelineEnd?: number | null;
+    mediaAssetId?: string | null;
+    mediaType?: string | null;
+  },
+>(trackItems: T[], currentTime: number): T | null {
+  return findActiveClip(
+    trackItems.filter((item) => item.mediaType !== 'audio'),
+    currentTime,
+  );
 }
 
 export function sourceTimeFromTimelineTime(

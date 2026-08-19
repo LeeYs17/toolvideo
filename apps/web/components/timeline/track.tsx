@@ -11,7 +11,7 @@ export type TimelineTrackProps = {
   isSelected: boolean;
   selectedClipId: string | null;
   mediaAssetMap: Record<string, { id: string; original_name: string }>;
-  onSelectClip: (clipId: string) => void;
+  onSelectClip: (clipId: string | null) => void;
   onSelectTrack: (trackId: string) => void;
 };
 
@@ -30,7 +30,8 @@ export function TimelineTrack({
   onSelectClip,
   onSelectTrack,
 }: TimelineTrackProps) {
-  const handleTrackClick = useCallback(() => {
+  const handleTrackClick = useCallback((event?: React.SyntheticEvent) => {
+    event?.stopPropagation();
     onSelectTrack(track.id);
   }, [track.id, onSelectTrack]);
 
@@ -41,6 +42,8 @@ export function TimelineTrack({
         className={`sticky left-0 z-20 w-20 flex-shrink-0 flex items-center justify-center border-r border-slate-700 cursor-pointer transition-colors ${
           isSelected ? 'bg-sky-900/40 border-sky-500' : 'bg-slate-950/60 hover:bg-slate-900/40'
         }`}
+        data-timeline-interactive="true"
+        data-testid={`track-header-${track.id}`}
         onClick={handleTrackClick}
         role="button"
         tabIndex={0}
@@ -48,7 +51,7 @@ export function TimelineTrack({
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            handleTrackClick();
+            handleTrackClick(e);
           }
         }}
       >
@@ -56,7 +59,7 @@ export function TimelineTrack({
       </div>
 
       {/* Track clips area */}
-      <div className="relative flex-1 h-16 bg-slate-950/30 overflow-hidden">
+      <div data-testid={`track-content-${track.id}`} className="relative flex-1 h-16 bg-slate-950/30 overflow-hidden">
         <div className="absolute inset-0">
           {track.items.length === 0 ? (
             <div className="flex items-center justify-center h-full text-xs text-slate-500">Empty track</div>

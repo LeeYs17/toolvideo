@@ -49,6 +49,8 @@ export function TimelineClip({ clip, pixelsPerSecond, isSelected, isMissing, onS
         isSelected ? 'border-white shadow-lg' : 'border-slate-500'
       } ${isMissing ? 'bg-slate-700 opacity-50' : `${colorClass} opacity-90`}`}
       style={style}
+      data-timeline-interactive="true"
+      data-testid={`timeline-clip-${clip.id}`}
       onClick={handleClick}
       role="button"
       tabIndex={0}

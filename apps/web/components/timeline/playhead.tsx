@@ -15,6 +15,7 @@ export function TimelinePlayhead({ currentTime, pixelsPerSecond, headerWidth, he
 
   return (
     <div
+      data-testid="track-playhead"
       className="pointer-events-none absolute top-0 z-10 w-0.5 bg-red-500 border-l border-red-400 shadow-lg"
       style={{
         left: `${pixelPosition}px`,

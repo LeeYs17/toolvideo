@@ -1,119 +1,73 @@
 # AI Video Editor Architecture
 
-## 1. Repository survey
+## Current system
 
-The repository started empty. This project is therefore initialized as a greenfield monorepo with explicit module boundaries and a phased delivery plan.
+The project is a TypeScript/Python monorepo containing:
 
-## 2. Architectural goals
+- `apps/web`: Next.js 14 editor UI.
+- `apps/desktop`: Tauri packaging skeleton only.
+- `packages/shared`: initial project and edit-plan TypeScript contracts.
+- `packages/video-engine`: validated FFmpeg argument builder; it does not execute renders.
+- `services/api`: FastAPI, SQLAlchemy persistence, project timelines, and media storage.
+- `services/ai-engine`: schema-only AI plan contract; it does not call a model or execute commands.
 
-- Frontend: Next.js + TypeScript + Tailwind CSS + shadcn-inspired UI primitives
-- Backend: FastAPI with Pydantic validation
-- Video engine: FFmpeg and FFprobe wrappers with explicit argument arrays and no shell execution
-- Desktop package: Tauri shell skeleton
-- Persistence: SQLite-backed project store with JSON timeline snapshots and version metadata
-- Rendering: background worker with WebSocket progress updates
-- AI engine: schema-only layer that produces `EditPlan` JSON objects, not raw shell commands
+Phase 3A is the current completed implementation boundary. Timeline editing, undo/redo, rendering, workers, WebSockets, and AI generation are not implemented.
 
-## 3. Constraints enforced
+## Frontend
 
-1. AI does not execute shell commands directly.
-2. AI can only output `EditPlan` JSON following a strict schema.
-3. Backend validates `EditPlan` before generating FFmpeg filter graphs.
-4. Original media files are never modified or overwritten.
-5. Every output is stored in its own output directory.
-6. Project-level undo/redo is supported via command history and snapshot versions.
-7. UI, API, video engine, and AI engine are separate modules.
-8. No feature beyond the current phase is implemented.
+The App Router entry point renders a client-side `EditorShell`. It owns project loading, media uploads, timeline saves, preview selection, and playback orchestration. Zustand stores separate:
 
-## 4. Monorepo layout
+- Project list, active project, and save status.
+- Persisted timeline data and dirty state.
+- Transient playback time, rate, play state, duration, and selection.
 
-- `apps/web`: Next.js editor shell UI
-- `apps/desktop`: Tauri desktop packaging skeleton
-- `packages/shared`: shared JSON schemas and validation helpers
-- `packages/video-engine`: FFmpeg command builder and validation helpers
-- `services/api`: FastAPI service, health endpoint, schema validation, project endpoints
-- `services/ai-engine`: schema-only AI contract, not executable rendering logic
+Playback and selection state are not included in timeline save requests.
 
-## 5. Project and timeline schema
+The timeline renders seconds-based coordinates as `seconds * pixelsPerSecond`. Its scrolling viewport is measured with `ResizeObserver`. The measured width drives both ruler tick coverage and fit-to-view calculations. Track headers use sticky positioning, while clips and the track playhead remain in scroll-content coordinates.
 
-Each project is versioned and stored as JSON:
+The preview resolves the active visual clip independently from audio clips. Explicit timeline seek updates the preview even while paused. Playback follows visual clip changes, and a timeline gap clears the preview. Phase 3A uses the first active visual clip in track order and has no multi-layer compositor.
 
-```json
-{
-  "schemaVersion": 1,
-  "projectId": "p_001",
-  "name": "Demo",
-  "createdAt": "2026-08-18T00:00:00Z",
-  "updatedAt": "2026-08-18T00:00:00Z",
-  "media": [
-    {
-      "id": "clip_01",
-      "path": "/media/original/clip_01.mp4",
-      "kind": "video",
-      "source": "imported"
-    }
-  ],
-  "timeline": {
-    "tracks": [
-      {
-        "id": "track_01",
-        "type": "video",
-        "items": [
-          {
-            "id": "item_01",
-            "clipId": "clip_01",
-            "start": 0,
-            "duration": 5,
-            "in": 0,
-            "out": 5
-          }
-        ]
-      }
-    ],
-    "markers": []
-  },
-  "undoStack": [],
-  "redoStack": []
-}
-```
+## Backend and persistence
 
-The schema is defined in the shared TypeScript package and mirrored in the Python API models.
+FastAPI exposes project CRUD, optimistic-versioned timeline GET/PUT, media upload/list/get/delete, file delivery, and thumbnail delivery. SQLAlchemy stores:
 
-## 6. Execution model
+- `Project`
+- `ProjectTimeline`
+- `MediaAsset`
 
-- UI sends project changes to the API.
-- API validates project JSON and `EditPlan`.
-- Video engine converts the validated plan into an FFmpeg argument array.
-- A worker thread or background process executes the render with output under a unique directory.
-- A WebSocket emits progress like `queued`, `analyzing`, `rendering`, `complete`, `failed`.
+Timeline tracks and settings are JSON strings in SQLite. The API validates requests with Pydantic and rejects duplicate track/item IDs, invalid media paths, invalid source windows, and stale timeline versions.
 
-## 7. Phase status
+Tables are currently created with `Base.metadata.create_all()`. There is no migration framework yet.
 
-### Current phase
+Configuration:
 
-- Repo scaffold established
-- Architecture and schema documented
-- FastAPI health endpoint ready
-- Editor shell UI created
-- Shared schema and FFmpeg builder tests added
+- `DATABASE_URL`: SQLAlchemy database URL. The default `sqlite:///./ai_video_editor.db` is relative to the backend process working directory.
+- `MEDIA_STORAGE_ROOT`: media, thumbnail, proxy, and export root. Default: `./data`.
+- `CORS_ORIGINS`: comma-separated allowed frontend origins.
+- `FFMPEG_PATH` and `FFPROBE_PATH`: optional executable overrides; otherwise tools are resolved from `PATH`.
+- `NEXT_PUBLIC_API_BASE_URL`: frontend API origin and Next Image remote origin.
 
-### Not implemented yet
+Use absolute test paths when isolating acceptance data. Runtime databases and media directories are excluded from Git.
 
-- Render pipeline execution
-- AI generation flow
-- Real background worker orchestration
-- Real DB migrations and project persistence beyond MVP structure
-- Actual Tauri application logic
+## Media processing
 
-## 8. Validation and verification
+Uploads are stored under project-specific directories and never overwrite source files. The service computes SHA-256 metadata and probes media with FFprobe. Pillow handles image metadata/thumbnails; FFmpeg creates video thumbnails; audio receives a generated placeholder thumbnail.
 
-The project uses a layered validation strategy:
+FFmpeg and FFprobe commands use argument arrays without shell interpolation. The video-engine package currently builds arguments only; there is no render execution pipeline.
 
-- JSON schema and type checks at the shared package boundary
-- Pydantic validation on API input
-- FFmpeg builder guardrails against invalid clip references and unsupported filter values
-- Unit tests for project schema, timeline handling, and command generation
+## Schema boundaries
 
-## 9. Decision summary
+The FastAPI timeline schema is the active persistence contract. The older shared `ProjectDocument` schema is retained for scaffold tests but does not yet express all media/timeline fields used by the API. This mismatch is known and does not block Phase 3A.
 
-This is a strict, phase-appropriate architecture intended for a safe and audit-friendly AI video editor. It prevents direct shell execution and maintains deterministic project state while separating concerns across modules.
+## Verification
+
+Phase 3A verification includes TypeScript typecheck, ESLint, Vitest, Pytest, production build, shared/video-engine tests, and Playwright browser acceptance against isolated SQLite/media storage. Browser acceptance covers media upload and metadata, timeline save/reload, ruler resize/scroll, preview-follow behavior, selection, playback, and transient-state exclusion.
+
+## Known limitations
+
+- Track types are currently `video` and `audio`; image clips use a visual/video track.
+- No overlay compositor, audio mixer, waveform, or virtualization.
+- No drag, trim, split, snap, collision policy, or timeline undo/redo.
+- No render/export execution, worker, WebSocket progress, or AI generation flow.
+- Active project selection is transient and is not restored automatically after a full reload.
+- Upload handling currently buffers the complete file before applying the configured size limit.

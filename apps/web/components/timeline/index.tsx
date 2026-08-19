@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { TimelineToolbar } from './toolbar';
 import { TimelineRuler } from './ruler';
 import { TimelineTrack } from './track';
@@ -49,6 +49,20 @@ export function Timeline({
 }: TimelineProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+
+  useEffect(() => {
+    const viewport = scrollContainerRef.current;
+    if (!viewport) return;
+
+    const measure = () => setViewportWidth(viewport.clientWidth);
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
 
   // Handle scroll synchronization between ruler and tracks
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
@@ -67,29 +81,29 @@ export function Timeline({
   }, [pixelsPerSecond, onZoom]);
 
   const handleFitTimeline = useCallback(() => {
-    if (!scrollContainerRef.current) return;
-    const availableWidth = scrollContainerRef.current.clientWidth - TRACK_HEADER_WIDTH;
+    const availableWidth = viewportWidth - TRACK_HEADER_WIDTH;
+    if (availableWidth <= 0) return;
     const nextZoom = calculateFitZoom(timelineDuration, availableWidth, MIN_PIXELS_PER_SECOND);
     onZoom(Math.min(MAX_PIXELS_PER_SECOND, nextZoom));
-  }, [timelineDuration, onZoom]);
+  }, [timelineDuration, onZoom, viewportWidth]);
 
   // Click empty area to deselect
   const handleTimelineClick = useCallback(
     (e: React.MouseEvent) => {
-      if (e.target === e.currentTarget) {
-        onSelectClip(null);
-      }
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-timeline-interactive="true"]')) return;
+      onSelectClip(null);
     },
     [onSelectClip],
   );
 
   const totalContentWidth = Math.max(
-    scrollContainerRef.current?.clientWidth ?? 0,
+    viewportWidth,
     TRACK_HEADER_WIDTH + (timelineDuration * pixelsPerSecond) + 100,
   );
 
   return (
-    <section className="flex flex-col h-full border-t border-slate-800 bg-slate-900/90">
+    <section className="flex h-full min-w-0 flex-col border-t border-slate-800 bg-slate-900/90">
       <TimelineToolbar
         currentTime={currentTime}
         duration={timelineDuration}
@@ -112,11 +126,13 @@ export function Timeline({
           onSeek={onSeek}
           scrollLeft={scrollLeft}
           headerWidth={TRACK_HEADER_WIDTH}
+          viewportWidth={viewportWidth}
         />
 
         {/* Scrollable tracks area */}
         <div
           ref={scrollContainerRef}
+          data-testid="timeline-scroll-viewport"
           className="flex-1 overflow-x-auto overflow-y-auto"
           onScroll={handleScroll}
           onClick={handleTimelineClick}
