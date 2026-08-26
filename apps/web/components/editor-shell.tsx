@@ -10,6 +10,8 @@ import { useProjectStore } from '@/store/project-store';
 import { useTimelineStore } from '@/store/timeline-store';
 import { usePlaybackStore } from '@/store/playback-store';
 import { TimelinePanel } from './timeline-panel';
+import { historyIsDirty, useHistoryStore } from '@/store/history-store';
+import { buildRecoveryRecord, deleteRecovery, getRecovery, putRecovery, shouldOfferRecovery, type RecoveryRecord } from '@/lib/recovery-storage';
 
 const MAX_UPLOAD_FILES = 10;
 const DEFAULT_PIXELS_PER_SECOND = 50;
@@ -32,7 +34,10 @@ export function EditorShell() {
   const [uploading, setUploading] = useState<Array<{ id: string; name: string; progress: number; status: 'uploading' | 'failed' | 'cancelled'; error?: string; abort?: AbortController }>>([]);
   const [isCreating, setIsCreating] = useState(false);
   const [pixelsPerSecond, setPixelsPerSecond] = useState(DEFAULT_PIXELS_PER_SECOND);
+  const [pendingRecovery, setPendingRecovery] = useState<RecoveryRecord | null>(null);
+  const [switchTargetId, setSwitchTargetId] = useState<string | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const loadGenerationRef = useRef(0);
 
   useEffect(() => {
     if (!playbackState.isPlaying) return;
@@ -51,6 +56,19 @@ export function EditorShell() {
     animationFrameId = window.requestAnimationFrame(advancePlayback);
     return () => window.cancelAnimationFrame(animationFrameId);
   }, [advanceTime, playbackState.isPlaying, playbackState.playbackRate]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handler = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [isDirty]);
+
+  useEffect(() => {
+    if (!activeProjectId || !timeline || !isDirty) return;
+    const timer = window.setTimeout(() => { void putRecovery(buildRecoveryRecord(activeProjectId, timeline, useHistoryStore.getState().savedFingerprint)); }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [activeProjectId, isDirty, timeline]);
 
   useEffect(() => {
     void refreshProjects();
@@ -147,6 +165,7 @@ export function EditorShell() {
   };
 
   const loadProject = async (projectId: string) => {
+    const loadGeneration = ++loadGenerationRef.current;
     setLoadingProject(true);
     setProjectError(null);
     setSaveState('saved', null);
@@ -157,6 +176,7 @@ export function EditorShell() {
       api.listMedia(projectId),
     ]);
 
+    if (loadGeneration !== loadGenerationRef.current) return;
     setLoadingProject(false);
 
     if (!projectResult.ok) {
@@ -182,8 +202,14 @@ export function EditorShell() {
       return;
     }
 
+    const recovery = await getRecovery(projectId);
+    if (loadGeneration !== loadGenerationRef.current) return;
+
     setProject(projectResult.data);
     setTimeline(timelineResult.data);
+    useHistoryStore.getState().baseline(projectId, timelineResult.data);
+    setPendingRecovery(null);
+    if (recovery && shouldOfferRecovery(recovery, timelineResult.data)) setPendingRecovery(recovery);
     setMediaList(mediaResult.data);
     setSelectedMediaId(mediaResult.data[0]?.id ?? null);
     setActiveProjectId(projectId);
@@ -287,14 +313,15 @@ export function EditorShell() {
       timeline_version: timeline?.timeline_version ?? project?.timeline_version ?? 0,
     });
 
-    setTimeline(nextTimeline);
+    if (timeline) useHistoryStore.getState().record({ operation: 'add', before: timeline, after: nextTimeline });
+    useTimelineStore.setState({ timeline: nextTimeline, isDirty: true });
     setSelectedMediaId(asset.id);
     setDirty(true);
     setSaveState('dirty', 'Unsaved changes');
   };
 
-  const handleSaveTimeline = async () => {
-    if (!activeProjectId) return;
+  const handleSaveTimeline = async (): Promise<boolean> => {
+    if (!activeProjectId) return false;
     const currentVersion = timeline?.timeline_version ?? project?.timeline_version ?? 0;
     setSaveState('saving', null);
 
@@ -311,16 +338,20 @@ export function EditorShell() {
       } else {
         setSaveState('error', result.error);
       }
-      return;
+      return false;
     }
 
     const savedTimeline = result.data;
     setTimeline(savedTimeline);
     setDirty(false);
+    useHistoryStore.getState().markSaved(savedTimeline);
+    await deleteRecovery(activeProjectId);
+    setPendingRecovery(null);
     setProject((currentProject) =>
       currentProject ? { ...currentProject, timeline_version: savedTimeline.timeline_version } : currentProject,
     );
     setSaveState('saved', null);
+    return true;
   };
 
   const handleDeleteMedia = async (mediaId: string) => {
@@ -337,7 +368,27 @@ export function EditorShell() {
   };
 
   const handleProjectSelect = async (projectId: string) => {
+    if (projectId === activeProjectId) return;
+    if (isDirty) { setSwitchTargetId(projectId); return; }
     await loadProject(projectId);
+  };
+
+  const restoreRecovery = () => {
+    if (!pendingRecovery || !timeline) return;
+    const restored = { ...pendingRecovery.timeline, timeline_version: timeline.timeline_version };
+    useHistoryStore.getState().baseline(pendingRecovery.projectId, timeline);
+    useHistoryStore.getState().record({ operation: 'add', before: timeline, after: restored });
+    useTimelineStore.setState({ timeline: restored, isDirty: historyIsDirty(restored) });
+    setSaveState('dirty', pendingRecovery.serverTimelineVersion === timeline.timeline_version ? 'Recovered local draft' : 'Recovered draft has a server-version conflict');
+    setPendingRecovery(null);
+  };
+  const discardRecovery = async () => { if (pendingRecovery) await deleteRecovery(pendingRecovery.projectId); setPendingRecovery(null); };
+  const resolveSwitch = async (choice: 'save' | 'discard' | 'cancel') => {
+    const target = switchTargetId; if (!target) return;
+    if (choice === 'cancel') { setSwitchTargetId(null); return; }
+    if (choice === 'save' && !(await handleSaveTimeline())) return;
+    if (choice === 'discard' && activeProjectId) await deleteRecovery(activeProjectId);
+    setSwitchTargetId(null); await loadProject(target);
   };
 
   const renderPreview = () => {
@@ -501,6 +552,7 @@ export function EditorShell() {
             onZoom={setPixelsPerSecond}
             pixelsPerSecond={pixelsPerSecond}
             onSeek={handleTimelineSeek}
+            projectFps={project?.fps}
           />
 
           {/* Media Library Panel */}
@@ -549,6 +601,16 @@ export function EditorShell() {
           </section>
         </div>
       </div>
+      {pendingRecovery ? (
+        <div role="dialog" aria-label="Recovery draft" className="fixed inset-x-4 top-4 z-50 rounded-xl border border-amber-500 bg-slate-900 p-4 shadow-2xl">
+          <div className="font-medium">Có bản chỉnh sửa chưa lưu từ phiên trước.</div>
+          <div className="mt-1 text-xs text-slate-400">{pendingRecovery.updatedAt} · server v{pendingRecovery.serverTimelineVersion}{timeline && pendingRecovery.serverTimelineVersion !== timeline.timeline_version ? ' · conflict' : ''}</div>
+          <div className="mt-3 flex gap-2"><button onClick={restoreRecovery} className="rounded bg-amber-600 px-3 py-1 text-sm">Khôi phục bản nháp</button><button onClick={() => void discardRecovery()} className="rounded bg-slate-700 px-3 py-1 text-sm">Bỏ bản nháp</button></div>
+        </div>
+      ) : null}
+      {switchTargetId ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"><div role="dialog" aria-label="Unsaved project switch" className="w-96 rounded-xl border border-slate-600 bg-slate-900 p-5"><div className="font-medium">Bạn có thay đổi chưa lưu.</div><div className="mt-4 flex gap-2"><button onClick={() => void resolveSwitch('save')} className="rounded bg-emerald-600 px-3 py-2">Lưu</button><button onClick={() => void resolveSwitch('discard')} className="rounded bg-rose-700 px-3 py-2">Bỏ thay đổi</button><button onClick={() => void resolveSwitch('cancel')} className="rounded bg-slate-700 px-3 py-2">Hủy chuyển</button></div></div></div>
+      ) : null}
     </main>
   );
 }

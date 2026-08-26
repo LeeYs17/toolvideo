@@ -17,6 +17,8 @@ export type TimelineToolbarProps = {
   onSplit: () => void;
   onDelete: () => void;
   canEditSelection: boolean;
+  onUndo: () => void; onRedo: () => void; onCopy: () => void; onPaste: () => void; onDuplicate: () => void;
+  canUndo: boolean; canRedo: boolean; canPaste: boolean;
 };
 
 export function TimelineToolbar({
@@ -33,6 +35,7 @@ export function TimelineToolbar({
   onSplit,
   onDelete,
   canEditSelection,
+  onUndo, onRedo, onCopy, onPaste, onDuplicate, canUndo, canRedo, canPaste,
 }: TimelineToolbarProps) {
   const zoomPercent = Math.round((pixelsPerSecond / 50) * 100);
 
@@ -63,6 +66,11 @@ export function TimelineToolbar({
         </select>
         <button disabled={!canEditSelection} onClick={onSplit} className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 disabled:opacity-40" aria-label="Split selected clip">Split</button>
         <button disabled={!canEditSelection} onClick={onDelete} className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 disabled:opacity-40" aria-label="Delete selected clip">Delete</button>
+        <button title="Ctrl+Z" disabled={!canUndo} onClick={onUndo} className="rounded bg-slate-800 px-2 py-1 text-xs disabled:opacity-40" aria-label="Undo">Undo</button>
+        <button title="Ctrl+Y / Ctrl+Shift+Z" disabled={!canRedo} onClick={onRedo} className="rounded bg-slate-800 px-2 py-1 text-xs disabled:opacity-40" aria-label="Redo">Redo</button>
+        <button disabled={!canEditSelection} onClick={onCopy} className="rounded bg-slate-800 px-2 py-1 text-xs disabled:opacity-40" aria-label="Copy selected clip">Copy</button>
+        <button disabled={!canPaste} onClick={onPaste} className="rounded bg-slate-800 px-2 py-1 text-xs disabled:opacity-40" aria-label="Paste clip">Paste</button>
+        <button disabled={!canEditSelection} onClick={onDuplicate} className="rounded bg-slate-800 px-2 py-1 text-xs disabled:opacity-40" aria-label="Duplicate selected clip">Duplicate</button>
       </div>
 
       {/* Time display */}

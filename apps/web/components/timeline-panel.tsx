@@ -5,18 +5,23 @@ import { Timeline } from './timeline';
 import { useTimelineStore } from '@/store/timeline-store';
 import { usePlaybackStore } from '@/store/playback-store';
 import { calculateTimelineDuration } from '@/lib/timeline-time';
-import { deleteClip, splitClip } from '@/lib/timeline-editing';
+import { deleteClip, moveClip, splitClip } from '@/lib/timeline-editing';
 import { useProjectStore } from '@/store/project-store';
+import { historyIsDirty, useHistoryStore, type HistoryOperation } from '@/store/history-store';
+import { duplicateClip, pasteClip } from '@/lib/timeline-clipboard';
 
 export type TimelinePanelProps = {
   mediaAssetMap: Record<string, { id: string; original_name: string }>;
   onZoom: (pixelsPerSecond: number) => void;
   pixelsPerSecond: number;
   onSeek?: (time: number) => void;
+  projectFps?: number;
 };
 
-export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }: TimelinePanelProps) {
+export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek, projectFps }: TimelinePanelProps) {
   const setSaveState = useProjectStore((state) => state.setSaveState);
+  const activeProjectId = useProjectStore((state) => state.activeProjectId);
+  const { past, future, clipboard } = useHistoryStore();
   const { timeline } = useTimelineStore();
   const {
     currentTime,
@@ -50,24 +55,41 @@ export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }
 
   const tracks = timeline.tracks || [];
 
-  const commitTimeline = (nextTimeline: typeof timeline) => {
-    useTimelineStore.getState().commitTimeline({ ...timeline, tracks: nextTimeline.tracks, settings: { ...timeline.settings, ...nextTimeline.settings } });
+  const applyTimeline = (nextTimeline: typeof timeline) => {
+    const merged = { ...timeline, tracks: nextTimeline.tracks, settings: { ...timeline.settings, ...nextTimeline.settings } };
+    const dirty = historyIsDirty(merged);
+    useTimelineStore.setState({ timeline: merged, isDirty: dirty });
+    setSaveState(dirty ? 'dirty' : 'saved', dirty ? 'Unsaved changes' : null);
+    const ids = new Set(merged.tracks.flatMap((track) => track.items.map((item) => item.id)));
+    if (selectedClipId && !ids.has(selectedClipId)) selectClip(null);
+  };
+  const commitTimeline = (nextTimeline: typeof timeline, operation: HistoryOperation = 'move') => {
+    const merged = { ...timeline, tracks: nextTimeline.tracks, settings: { ...timeline.settings, ...nextTimeline.settings } };
+    useHistoryStore.getState().record({ operation, before: timeline, after: merged, metadata: { clipId: selectedClipId ?? undefined, trackId: selectedTrackId ?? undefined } });
+    useTimelineStore.setState({ timeline: merged, isDirty: true });
     setSaveState('dirty', 'Unsaved changes');
   };
   const splitSelected = () => {
     if (!selectedClipId) return;
     const result = splitClip(timeline, selectedClipId, currentTime);
     if (!result.ok) return;
-    commitTimeline(result.timeline);
+    commitTimeline(result.timeline, 'split');
     selectClip(result.rightClip?.id ?? null);
   };
   const deleteSelected = () => {
     if (!selectedClipId) return;
     const result = deleteClip(timeline, selectedClipId);
     if (!result.ok) return;
-    commitTimeline(result.timeline);
+    commitTimeline(result.timeline, 'delete');
     selectClip(null);
   };
+  const undo = () => { const value = useHistoryStore.getState().undo(); if (value) applyTimeline(value); };
+  const redo = () => { const value = useHistoryStore.getState().redo(); if (value) applyTimeline(value); };
+  const findSelected = () => timeline.tracks.flatMap((track) => track.items.map((clip) => ({ clip, trackId: track.id }))).find((item) => item.clip.id === selectedClipId);
+  const copySelected = () => { const found = findSelected(); if (found && activeProjectId) useHistoryStore.getState().copy(activeProjectId, found.trackId, found.clip); };
+  const paste = () => { if (!clipboard || clipboard.projectId !== activeProjectId) return; const target = selectedTrackId ?? clipboard.sourceTrackId; const result = pasteClip(timeline, clipboard.clip, target, currentTime, new Set(Object.keys(mediaAssetMap))); if (result.ok) { commitTimeline(result.timeline, 'paste'); selectTrack(result.trackId); selectClip(result.clip.id); } };
+  const duplicate = () => { if (!selectedClipId) return; const result = duplicateClip(timeline, selectedClipId, new Set(Object.keys(mediaAssetMap))); if (result.ok) { commitTimeline(result.timeline, 'duplicate'); selectTrack(result.trackId); selectClip(result.clip.id); } };
+  const nudge = (direction: -1 | 1, large: boolean) => { if (!selectedClipId) return; const found=findSelected(); if(!found)return; const frame=projectFps&&Number.isFinite(projectFps)&&projectFps>0?1/projectFps:0.1; const start=found.clip.timelineStart??found.clip.start; const result=moveClip(timeline,selectedClipId,start+direction*frame*(large?10:1)); if(result.ok) commitTimeline(result.timeline,'nudge'); };
 
   return (
     <Timeline
@@ -92,6 +114,15 @@ export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }
       onCommitTimeline={commitTimeline}
       onSplit={splitSelected}
       onDelete={deleteSelected}
+      onUndo={undo}
+      onRedo={redo}
+      onCopy={copySelected}
+      onPaste={paste}
+      onDuplicate={duplicate}
+      onNudge={nudge}
+      canUndo={past.length > 0}
+      canRedo={future.length > 0}
+      canPaste={Boolean(clipboard && clipboard.projectId === activeProjectId)}
     />
   );
 }

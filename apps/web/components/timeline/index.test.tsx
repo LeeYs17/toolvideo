@@ -62,6 +62,15 @@ function renderTimeline(overrides: Partial<TimelineProps> = {}) {
     onCommitTimeline: vi.fn(),
     onSplit: vi.fn(),
     onDelete: vi.fn(),
+    onUndo: vi.fn(),
+    onRedo: vi.fn(),
+    onCopy: vi.fn(),
+    onPaste: vi.fn(),
+    onDuplicate: vi.fn(),
+    onNudge: vi.fn(),
+    canUndo: false,
+    canRedo: false,
+    canPaste: false,
     ...overrides,
   };
   return { ...render(<Timeline {...props} />), props };
@@ -222,6 +231,20 @@ describe('Timeline coordinates and interactions', () => {
     const onSplit = vi.fn(); const onDelete = vi.fn(); renderTimeline({ selectedClipId: 'clip-1', onSplit, onDelete });
     fireEvent.keyDown(window, { key: 's' }); fireEvent.keyDown(window, { key: 'Delete' }); expect(onSplit).toHaveBeenCalledOnce(); expect(onDelete).toHaveBeenCalledOnce();
     const select = screen.getByLabelText('Playback rate'); fireEvent.keyDown(select, { key: 's' }); fireEvent.keyDown(select, { key: 'Backspace' }); expect(onSplit).toHaveBeenCalledOnce(); expect(onDelete).toHaveBeenCalledOnce();
+  });
+
+  it('handles history, clipboard, duplicate and nudge shortcuts', () => {
+    const onUndo=vi.fn(),onRedo=vi.fn(),onCopy=vi.fn(),onPaste=vi.fn(),onDuplicate=vi.fn(),onNudge=vi.fn();
+    renderTimeline({selectedClipId:'clip-1',onUndo,onRedo,onCopy,onPaste,onDuplicate,onNudge});
+    fireEvent.keyDown(window,{key:'z',ctrlKey:true}); fireEvent.keyDown(window,{key:'z',ctrlKey:true,shiftKey:true}); fireEvent.keyDown(window,{key:'y',ctrlKey:true});
+    fireEvent.keyDown(window,{key:'c',ctrlKey:true}); fireEvent.keyDown(window,{key:'v',ctrlKey:true}); fireEvent.keyDown(window,{key:'d',ctrlKey:true});
+    fireEvent.keyDown(window,{key:'ArrowLeft'}); fireEvent.keyDown(window,{key:'ArrowRight',shiftKey:true});
+    expect(onUndo).toHaveBeenCalledOnce(); expect(onRedo).toHaveBeenCalledTimes(2); expect(onCopy).toHaveBeenCalledOnce(); expect(onPaste).toHaveBeenCalledOnce(); expect(onDuplicate).toHaveBeenCalledOnce(); expect(onNudge).toHaveBeenNthCalledWith(1,-1,false); expect(onNudge).toHaveBeenNthCalledWith(2,1,true);
+  });
+
+  it('does not nudge during an active pointer edit', () => {
+    const onNudge=vi.fn(); renderTimeline({selectedClipId:'clip-1',onNudge});
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'),{pointerId:10,button:0,clientX:500}); fireEvent.keyDown(window,{key:'ArrowRight'}); expect(onNudge).not.toHaveBeenCalled(); fireEvent.pointerCancel(window);
   });
 
   it('cleans pointer listeners when unmounted', () => {

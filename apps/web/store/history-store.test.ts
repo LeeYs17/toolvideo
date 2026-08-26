@@ -1,0 +1,17 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { historyIsDirty, timelineFingerprint, useHistoryStore } from './history-store';
+import type { TimelinePayload } from '@/lib/api-client';
+
+const timeline = (start = 0): TimelinePayload => ({ schema_version: 1, timeline_version: 3, settings: { timelineEnd: start + 2 }, tracks: [{ id: 'track', type: 'video', items: [{ id: 'clip', clipId: 'clip', mediaAssetId: 'media', mediaType: 'video', timelineStart: start, timelineEnd: start + 2, start, duration: 2, in: 0, out: 2 }] }] });
+beforeEach(() => useHistoryStore.getState().reset());
+
+describe('history store', () => {
+  it('pushes, undoes and redoes immutable operations', () => { const before = timeline(); const after = timeline(2); useHistoryStore.getState().baseline('p1', before); useHistoryStore.getState().record({ operation: 'move', before, after }); expect(useHistoryStore.getState().past).toHaveLength(1); expect(useHistoryStore.getState().undo()).toEqual(before); expect(useHistoryStore.getState().redo()).toEqual(after); expect(after.tracks[0].items[0].timelineStart).toBe(2); });
+  it('clears future after a new edit', () => { const a=timeline(),b=timeline(1),c=timeline(2); useHistoryStore.getState().baseline('p',a); useHistoryStore.getState().record({operation:'move',before:a,after:b}); useHistoryStore.getState().undo(); useHistoryStore.getState().record({operation:'trim-end',before:a,after:c}); expect(useHistoryStore.getState().future).toEqual([]); });
+  it('limits history to 100', () => { useHistoryStore.getState().baseline('p',timeline()); for(let i=0;i<110;i++) useHistoryStore.getState().record({operation:'nudge',before:timeline(i),after:timeline(i+1)}); expect(useHistoryStore.getState().past).toHaveLength(100); });
+  it('does not record canceled/no-op edits or undo', () => { const value=timeline(); useHistoryStore.getState().baseline('p',value); useHistoryStore.getState().record({operation:'move',before:value,after:structuredClone(value)}); expect(useHistoryStore.getState().past).toHaveLength(0); useHistoryStore.getState().undo(); expect(useHistoryStore.getState().past).toHaveLength(0); });
+  it('tracks dirty against saved revision including undo to saved', () => { const a=timeline(),b=timeline(2); useHistoryStore.getState().baseline('p',a); expect(historyIsDirty(a)).toBe(false); useHistoryStore.getState().record({operation:'move',before:a,after:b}); expect(historyIsDirty(b)).toBe(true); expect(historyIsDirty(useHistoryStore.getState().undo())).toBe(false); useHistoryStore.getState().redo(); useHistoryStore.getState().markSaved(b); expect(historyIsDirty(b)).toBe(false); });
+  it('resets history and clipboard on project baseline', () => { useHistoryStore.getState().baseline('p1',timeline()); useHistoryStore.getState().copy('p1','track',timeline().tracks[0].items[0]); useHistoryStore.getState().record({operation:'move',before:timeline(),after:timeline(1)}); useHistoryStore.getState().baseline('p2',timeline()); expect(useHistoryStore.getState()).toMatchObject({projectId:'p2',past:[],future:[],clipboard:null}); });
+  it('stores clipboard as a copy', () => { const clip=timeline().tracks[0].items[0]; useHistoryStore.getState().copy('p','track',clip); clip.duration=9; expect(useHistoryStore.getState().clipboard?.clip.duration).toBe(2); });
+  it('fingerprint excludes server version', () => { const a=timeline(); const b={...a,timeline_version:99}; expect(timelineFingerprint(a)).toBe(timelineFingerprint(b)); });
+});

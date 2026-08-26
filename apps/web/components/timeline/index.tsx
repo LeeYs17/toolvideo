@@ -10,6 +10,7 @@ import type { TimelineTrack as TimelineTrackType } from './types';
 import type { TimelinePayload, TimelineTrackItem } from '@/lib/api-client';
 import { applySnap, calculateSnapPoints, moveClipToTrack, trimClipEnd, trimClipStart, type EditingResult } from '@/lib/timeline-editing';
 import { useEditingStore } from '@/store/editing-store';
+import type { HistoryOperation } from '@/store/history-store';
 
 const MIN_PIXELS_PER_SECOND = 10;
 const MAX_PIXELS_PER_SECOND = 500;
@@ -31,9 +32,11 @@ export type TimelineProps = {
   onZoom: (pixelsPerSecond: number) => void;
   onPlayToggle: () => void;
   onPlaybackRateChange: (rate: number) => void;
-  onCommitTimeline: (timeline: TimelinePayload) => void;
+  onCommitTimeline: (timeline: TimelinePayload, operation?: HistoryOperation) => void;
   onSplit: () => void;
   onDelete: () => void;
+  onUndo: () => void; onRedo: () => void; onCopy: () => void; onPaste: () => void; onDuplicate: () => void; onNudge: (direction: -1 | 1, large: boolean) => void;
+  canUndo: boolean; canRedo: boolean; canPaste: boolean;
 };
 
 export function Timeline({
@@ -55,6 +58,7 @@ export function Timeline({
   onCommitTimeline,
   onSplit,
   onDelete,
+  onUndo, onRedo, onCopy, onPaste, onDuplicate, onNudge, canUndo, canRedo, canPaste,
 }: TimelineProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
@@ -109,7 +113,7 @@ export function Timeline({
     };
     const finish = () => {
       const result = pendingResult.current;
-      if (result?.ok) onCommitTimeline(result.timeline);
+      if (result?.ok) onCommitTimeline(result.timeline, editing.operation === 'moving' ? (editing.targetTrackId !== editing.sourceTrackId ? 'move-track' : 'move') : editing.operation === 'trimming-start' ? 'trim-start' : 'trim-end');
       pendingResult.current = null;
       if (capturedPointer.current) { const { element, pointerId } = capturedPointer.current; if ('releasePointerCapture' in element) (element as Element & { releasePointerCapture: (id: number) => void }).releasePointerCapture(pointerId); capturedPointer.current = null; }
       useEditingStore.getState().cancel();
@@ -123,19 +127,26 @@ export function Timeline({
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', cancel);
     };
-  }, [asTimeline, currentTime, editing.clipId, editing.operation, editing.originalClip, editing.pointerStart, editing.sourceTrackId, onCommitTimeline, pixelsPerSecond]);
+  }, [asTimeline, currentTime, editing.clipId, editing.operation, editing.originalClip, editing.pointerStart, editing.sourceTrackId, editing.targetTrackId, onCommitTimeline, pixelsPerSecond]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
       if (target instanceof Element && target.matches('input, textarea, select, [contenteditable="true"]')) return;
       if (event.key === 'Escape') { pendingResult.current = null; useEditingStore.getState().cancel(); return; }
+      const modifier = event.ctrlKey || event.metaKey;
+      if (modifier && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? onRedo() : onUndo(); return; }
+      if (modifier && event.key.toLowerCase() === 'y') { event.preventDefault(); onRedo(); return; }
+      if (modifier && event.key.toLowerCase() === 'c' && selectedClipId) { event.preventDefault(); onCopy(); return; }
+      if (modifier && event.key.toLowerCase() === 'v') { event.preventDefault(); onPaste(); return; }
+      if (modifier && event.key.toLowerCase() === 'd' && selectedClipId) { event.preventDefault(); onDuplicate(); return; }
+      if (editing.operation === 'idle' && selectedClipId && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) { event.preventDefault(); onNudge(event.key === 'ArrowLeft' ? -1 : 1, event.shiftKey); return; }
       if ((event.key === 's' || event.key === 'S') && selectedClipId) { event.preventDefault(); onSplit(); }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedClipId) { event.preventDefault(); onDelete(); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onDelete, onSplit, selectedClipId]);
+  }, [editing.operation, onCopy, onDelete, onDuplicate, onNudge, onPaste, onRedo, onSplit, onUndo, selectedClipId]);
 
   useEffect(() => {
     const viewport = scrollContainerRef.current;
@@ -204,6 +215,8 @@ export function Timeline({
         onSplit={onSplit}
         onDelete={onDelete}
         canEditSelection={Boolean(selectedClipId)}
+        onUndo={onUndo} onRedo={onRedo} onCopy={onCopy} onPaste={onPaste} onDuplicate={onDuplicate}
+        canUndo={canUndo} canRedo={canRedo} canPaste={canPaste}
       />
 
       <div className="flex-1 flex flex-col overflow-hidden">
