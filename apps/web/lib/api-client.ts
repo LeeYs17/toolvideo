@@ -6,6 +6,12 @@ export type ApiErrorCode =
   | 'MEDIA_PROBE_FAILED'
   | 'TIMELINE_VERSION_CONFLICT'
   | 'MEDIA_ASSET_IN_USE'
+  | 'EMPTY_TIMELINE'
+  | 'UNSUPPORTED_VISUAL_OVERLAP'
+  | 'UNSUPPORTED_TIMELINE_FEATURE'
+  | 'RENDER_NOT_FOUND'
+  | 'RENDER_NOT_READY'
+  | 'FFMPEG_NOT_AVAILABLE'
   | 'API_ERROR'
   | 'UNKNOWN';
 
@@ -94,6 +100,14 @@ export type UploadProgress = {
   loaded: number;
   total: number;
   percent: number;
+};
+
+export type RenderJobRecord = {
+  id: string; project_id: string; timeline_version: number;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  progress: number; current_step: string; output_size_bytes?: number | null;
+  duration_seconds: number; preset: 'draft' | 'standard' | 'high';
+  error_code?: string | null; error_message?: string | null; file_url?: string | null;
 };
 
 export function normalizeApiError(payload: unknown, fallback = 'Request failed'): { message: string; code?: ApiErrorCode } {
@@ -258,6 +272,22 @@ export class ApiClient {
     return this.request<{ id: string; deleted: boolean; status: string }>(`/api/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`, {
       method: 'DELETE',
     });
+  }
+
+  async createRender(projectId: string, preset: RenderJobRecord['preset'], expectedTimelineVersion: number): Promise<ApiResult<RenderJobRecord>> {
+    return this.request<RenderJobRecord>(`/api/projects/${encodeURIComponent(projectId)}/renders`, { method: 'POST', body: JSON.stringify({ preset, expected_timeline_version: expectedTimelineVersion }) });
+  }
+
+  async getRender(renderId: string): Promise<ApiResult<RenderJobRecord>> {
+    return this.request<RenderJobRecord>(`/api/renders/${encodeURIComponent(renderId)}`);
+  }
+
+  async cancelRender(renderId: string): Promise<ApiResult<RenderJobRecord>> {
+    return this.request<RenderJobRecord>(`/api/renders/${encodeURIComponent(renderId)}/cancel`, { method: 'POST' });
+  }
+
+  getRenderFileUrl(renderId: string): string {
+    return this.buildUrl(`/api/renders/${encodeURIComponent(renderId)}/file`);
   }
 
   getMediaFileUrl(projectId: string, mediaId: string): string {

@@ -196,6 +196,12 @@ class ErrorEnvelope(BaseModel):
     error: ApiError
 
 
+class RenderCreateRequest(BaseModel):
+    preset: Literal['draft', 'standard', 'high'] = 'standard'
+    expected_timeline_version: int = Field(ge=0)
+    filename: str | None = Field(default=None, max_length=120, pattern=r'^[^/\\]*$')
+
+
 class EditAction(BaseModel):
     type: str = Field(..., pattern='^(trim|scale|crop|filter)$')
     clipId: str
