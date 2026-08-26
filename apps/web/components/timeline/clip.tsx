@@ -16,9 +16,12 @@ export type TimelineClipProps = {
   isSelected: boolean;
   isMissing: boolean;
   onSelect: (clipId: string) => void;
+  onEditStart?: (operation: 'moving' | 'trimming-start' | 'trimming-end', clip: TimelineClip, event: React.PointerEvent) => void;
+  isCandidate?: boolean;
+  isInvalid?: boolean;
 };
 
-export function TimelineClip({ clip, pixelsPerSecond, isSelected, isMissing, onSelect }: TimelineClipProps) {
+export function TimelineClip({ clip, pixelsPerSecond, isSelected, isMissing, onSelect, onEditStart, isCandidate = false, isInvalid = false }: TimelineClipProps) {
   const timelineStart = clip.timelineStart ?? 0;
   const timelineEnd = clip.timelineEnd ?? 0;
   const duration = timelineEnd - timelineStart;
@@ -45,13 +48,19 @@ export function TimelineClip({ clip, pixelsPerSecond, isSelected, isMissing, onS
 
   return (
     <div
-      className={`absolute top-1 h-12 rounded border-2 cursor-pointer transition-all ${
+      className={`absolute top-1 h-12 rounded border-2 cursor-grab touch-none transition-[border-color,opacity] ${
         isSelected ? 'border-white shadow-lg' : 'border-slate-500'
-      } ${isMissing ? 'bg-slate-700 opacity-50' : `${colorClass} opacity-90`}`}
+      } ${isMissing ? 'bg-slate-700 opacity-50' : colorClass} ${isCandidate ? 'z-10 opacity-70' : 'opacity-90'} ${isInvalid ? 'border-red-500 ring-2 ring-red-500/60' : ''}`}
       style={style}
       data-timeline-interactive="true"
       data-testid={`timeline-clip-${clip.id}`}
       onClick={handleClick}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.stopPropagation();
+        onSelect(clip.id);
+        onEditStart?.('moving', clip, event);
+      }}
       role="button"
       tabIndex={0}
       aria-label={`Clip: ${clip.clipId}${isMissing ? ' (missing media)' : ''}`}
@@ -62,9 +71,23 @@ export function TimelineClip({ clip, pixelsPerSecond, isSelected, isMissing, onS
         }
       }}
     >
+      <button
+        type="button"
+        aria-label={`Trim start: ${clip.clipId}`}
+        className="absolute -left-1 top-0 z-20 h-full w-3 cursor-ew-resize rounded-l focus:outline-none focus:ring-2 focus:ring-white"
+        data-timeline-interactive="true"
+        onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); onEditStart?.('trimming-start', clip, event); }}
+      />
       <div className="flex items-center justify-center h-full px-2 text-xs font-medium text-white truncate pointer-events-none">
         {isMissing ? '❌' : clip.clipId}
       </div>
+      <button
+        type="button"
+        aria-label={`Trim end: ${clip.clipId}`}
+        className="absolute -right-1 top-0 z-20 h-full w-3 cursor-ew-resize rounded-r focus:outline-none focus:ring-2 focus:ring-white"
+        data-timeline-interactive="true"
+        onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); onEditStart?.('trimming-end', clip, event); }}
+      />
     </div>
   );
 }

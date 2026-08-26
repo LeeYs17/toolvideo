@@ -26,6 +26,7 @@ export type TimelineTrackItem = {
   out: number;
   sourceStart?: number | null;
   sourceEnd?: number | null;
+  speed?: number | null;
 };
 
 export type TimelineTrack = {

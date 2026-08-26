@@ -4,6 +4,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timeline, type TimelineProps } from './index';
+import { useEditingStore } from '@/store/editing-store';
 
 let viewportWidth = 800;
 let resizeCallback: ResizeObserverCallback | null = null;
@@ -58,6 +59,9 @@ function renderTimeline(overrides: Partial<TimelineProps> = {}) {
     onZoom: vi.fn(),
     onPlayToggle: vi.fn(),
     onPlaybackRateChange: vi.fn(),
+    onCommitTimeline: vi.fn(),
+    onSplit: vi.fn(),
+    onDelete: vi.fn(),
     ...overrides,
   };
   return { ...render(<Timeline {...props} />), props };
@@ -69,6 +73,9 @@ beforeEach(() => {
   observe.mockClear();
   disconnect.mockClear();
   vi.stubGlobal('ResizeObserver', ResizeObserverMock);
+  vi.stubGlobal('PointerEvent', MouseEvent);
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => null) });
+  useEditingStore.getState().cancel();
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get: () => viewportWidth,
@@ -156,5 +163,70 @@ describe('Timeline coordinates and interactions', () => {
     const { unmount } = renderTimeline();
     unmount();
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('drags horizontally and commits only on pointerup', async () => {
+    const onCommitTimeline = vi.fn();
+    renderTimeline({ onCommitTimeline });
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 1, button: 0, clientX: 500, clientY: 100 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 600, clientY: 100 });
+    expect(onCommitTimeline).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { pointerId: 1 });
+    await waitFor(() => expect(onCommitTimeline).toHaveBeenCalledOnce());
+    expect(onCommitTimeline.mock.calls[0][0].tracks[0].items[0]).toMatchObject({ timelineStart: 12, timelineEnd: 22 });
+  });
+
+  it('uses seconds delta consistently after scroll and zoom without applying header offset', async () => {
+    const onCommitTimeline = vi.fn();
+    renderTimeline({ onCommitTimeline, pixelsPerSecond: 100 });
+    const viewport = screen.getByTestId('timeline-scroll-viewport');
+    Object.defineProperty(viewport, 'scrollLeft', { configurable: true, value: 700, writable: true }); fireEvent.scroll(viewport);
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 2, button: 0, clientX: 1000, clientY: 100 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 1100, clientY: 100, altKey: true }); fireEvent.pointerUp(window, { pointerId: 2 });
+    await waitFor(() => expect(onCommitTimeline).toHaveBeenCalledOnce());
+    expect(onCommitTimeline.mock.calls[0][0].tracks[0].items[0].timelineStart).toBe(11);
+  });
+
+  it('moves to a compatible track and rejects an incompatible one', async () => {
+    const tracks: TimelineProps['tracks'] = [...baseTracks, { id: 'video-b', type: 'video', items: [] }, { id: 'audio-a', type: 'audio', items: [] }];
+    const onCommitTimeline = vi.fn(); renderTimeline({ tracks, onCommitTimeline });
+    vi.mocked(document.elementFromPoint).mockReturnValue(screen.getByTestId('track-content-video-b'));
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 3, button: 0, clientX: 500, clientY: 100 }); fireEvent.pointerMove(window, { clientX: 550, clientY: 180, altKey: true }); fireEvent.pointerUp(window);
+    await waitFor(() => expect(onCommitTimeline).toHaveBeenCalledOnce());
+    expect(onCommitTimeline.mock.calls[0][0].tracks.find((track: { id: string }) => track.id === 'video-b').items).toHaveLength(1);
+
+    onCommitTimeline.mockClear(); vi.mocked(document.elementFromPoint).mockReturnValue(screen.getByTestId('track-content-audio-a'));
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 4, button: 0, clientX: 500, clientY: 100 }); fireEvent.pointerMove(window, { clientX: 550, clientY: 240, altKey: true });
+    expect(useEditingStore.getState().invalidReason).toBe('TRACK_TYPE_INCOMPATIBLE'); fireEvent.pointerUp(window); expect(onCommitTimeline).not.toHaveBeenCalled();
+  });
+
+  it('trims both handles and shows a snap guide', async () => {
+    const onCommitTimeline = vi.fn(); renderTimeline({ onCommitTimeline });
+    fireEvent.pointerDown(screen.getByRole('button', { name: /Trim start/ }), { pointerId: 5, button: 0, clientX: 500 }); fireEvent.pointerMove(window, { clientX: 550, altKey: true }); fireEvent.pointerUp(window);
+    await waitFor(() => expect(onCommitTimeline).toHaveBeenCalledOnce());
+    expect(onCommitTimeline.mock.calls[0][0].tracks[0].items[0]).toMatchObject({ timelineStart: 11, timelineEnd: 20, sourceStart: 1 });
+
+    onCommitTimeline.mockClear(); fireEvent.pointerDown(screen.getByRole('button', { name: /Trim end/ }), { pointerId: 6, button: 0, clientX: 500 }); fireEvent.pointerMove(window, { clientX: 100 });
+    expect(screen.getByTestId('snap-guide')).toBeTruthy(); fireEvent.pointerCancel(window); expect(onCommitTimeline).not.toHaveBeenCalled();
+  });
+
+  it('rejects overlap and cancels with Escape or pointercancel', () => {
+    const tracks: TimelineProps['tracks'] = [{ ...baseTracks[0], items: [...baseTracks[0].items, { ...baseTracks[0].items[0], id: 'clip-2', clipId: 'clip-2', timelineStart: 22, timelineEnd: 30, start: 22, duration: 8 }] }];
+    const onCommitTimeline = vi.fn(); renderTimeline({ tracks, onCommitTimeline });
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 7, button: 0, clientX: 500 }); fireEvent.pointerMove(window, { clientX: 1150, altKey: true });
+    expect(useEditingStore.getState().invalidReason).toBe('CLIP_OVERLAP'); fireEvent.pointerUp(window); expect(onCommitTimeline).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 8, button: 0, clientX: 500 }); fireEvent.pointerMove(window, { clientX: 600 }); fireEvent.keyDown(window, { key: 'Escape' }); expect(useEditingStore.getState().operation).toBe('idle');
+  });
+
+  it('handles split/delete shortcuts but ignores form controls', () => {
+    const onSplit = vi.fn(); const onDelete = vi.fn(); renderTimeline({ selectedClipId: 'clip-1', onSplit, onDelete });
+    fireEvent.keyDown(window, { key: 's' }); fireEvent.keyDown(window, { key: 'Delete' }); expect(onSplit).toHaveBeenCalledOnce(); expect(onDelete).toHaveBeenCalledOnce();
+    const select = screen.getByLabelText('Playback rate'); fireEvent.keyDown(select, { key: 's' }); fireEvent.keyDown(select, { key: 'Backspace' }); expect(onSplit).toHaveBeenCalledOnce(); expect(onDelete).toHaveBeenCalledOnce();
+  });
+
+  it('cleans pointer listeners when unmounted', () => {
+    const remove = vi.spyOn(window, 'removeEventListener'); const { unmount } = renderTimeline();
+    fireEvent.pointerDown(screen.getByTestId('timeline-clip-clip-1'), { pointerId: 9, button: 0, clientX: 500 }); unmount();
+    expect(remove).toHaveBeenCalledWith('pointermove', expect.any(Function));
   });
 });

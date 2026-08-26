@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 AspectRatio = Literal['9:16', '16:9', '1:1', '4:5']
 ProjectStatus = Literal['draft', 'ready', 'archived']
@@ -41,8 +42,31 @@ class TimelineItem(BaseModel):
     out: float = Field(ge=0)
     sourceStart: float | None = None
     sourceEnd: float | None = None
+    speed: float = Field(default=1, gt=0)
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator('timelineStart', 'timelineEnd', 'sourceStart', 'sourceEnd')
+    @classmethod
+    def ensure_optional_ranges_are_finite_and_non_negative(cls, value: float | None) -> float | None:
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError('timeline and source bounds must be finite and non-negative')
+        return value
+
+    @field_validator('speed')
+    @classmethod
+    def ensure_speed_is_finite_and_positive(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError('speed must be finite and greater than zero')
+        return value
+
+    @model_validator(mode='after')
+    def ensure_ordered_ranges(self) -> 'TimelineItem':
+        if self.timelineStart is not None and self.timelineEnd is not None and self.timelineEnd < self.timelineStart:
+            raise ValueError('timelineEnd must be greater than or equal to timelineStart')
+        if self.sourceStart is not None and self.sourceEnd is not None and self.sourceEnd < self.sourceStart:
+            raise ValueError('sourceEnd must be greater than or equal to sourceStart')
+        return self
 
     @field_validator('sourceStart', 'sourceEnd')
     @classmethod

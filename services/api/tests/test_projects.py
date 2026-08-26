@@ -1,6 +1,11 @@
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
+from app.database import SessionLocal
 from app.main import app
+from app.models import ProjectTimeline
 
 client = TestClient(app)
 
@@ -94,6 +99,56 @@ def test_save_valid_timeline() -> None:
     payload = response.json()
     assert payload['timeline_version'] == 1
     assert payload['tracks'][0]['items'][0]['id'] == 'item_1'
+    assert payload['tracks'][0]['items'][0]['speed'] == 1
+
+
+def test_phase_3a_timeline_without_speed_loads_with_default_and_preserves_fields() -> None:
+    project = client.post('/api/projects', json={'name': 'Legacy Timeline', 'width': 1280, 'height': 720, 'fps': 24, 'duration': 5}).json()
+    legacy_item = {
+        'id': 'legacy_item', 'clipId': 'legacy_clip', 'mediaAssetId': 'legacy_media', 'mediaType': 'video',
+        'timelineStart': 1, 'timelineEnd': 4, 'start': 1, 'duration': 3, 'in': 0.5, 'out': 3.5,
+        'sourceStart': 0.5, 'sourceEnd': 3.5,
+    }
+    with SessionLocal() as db:
+        timeline = db.get(ProjectTimeline, project['id'])
+        assert timeline is not None
+        timeline.tracks = json.dumps([{'id': 'legacy_track', 'type': 'video', 'items': [legacy_item]}])
+        timeline.settings = json.dumps({'timelineStart': 0, 'timelineEnd': 4, 'legacySetting': 'kept'})
+        db.commit()
+
+    loaded = client.get(f"/api/projects/{project['id']}/timeline")
+    assert loaded.status_code == 200, loaded.text
+    item = loaded.json()['tracks'][0]['items'][0]
+    assert item['speed'] == 1
+    for key, value in legacy_item.items():
+        assert item[key] == value
+    assert loaded.json()['settings']['legacySetting'] == 'kept'
+
+
+@pytest.mark.parametrize('speed_literal', ['0', '-1', 'NaN', 'Infinity'])
+def test_invalid_clip_speed_rejected(speed_literal: str) -> None:
+    project = client.post('/api/projects', json={'name': f'Invalid Speed {speed_literal}', 'width': 1280, 'height': 720, 'fps': 24, 'duration': 5}).json()
+    body = f'''{{"schema_version":1,"tracks":[{{"id":"track","type":"video","items":[{{"id":"item","clipId":"clip","start":0,"duration":2,"in":0,"out":2,"speed":{speed_literal}}}]}}],"settings":{{}},"expected_version":0}}'''
+    response = client.put(f"/api/projects/{project['id']}/timeline", content=body, headers={'content-type': 'application/json'})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize('field,value', [
+    ('timelineStart', -1), ('timelineEnd', float('inf')), ('sourceStart', -1), ('sourceEnd', float('nan')),
+])
+def test_invalid_timeline_and_source_bounds_rejected(field: str, value: float) -> None:
+    project = client.post('/api/projects', json={'name': f'Invalid {field}', 'width': 1280, 'height': 720, 'fps': 24, 'duration': 5}).json()
+    item = {'id': 'item', 'clipId': 'clip', 'start': 0, 'duration': 2, 'in': 0, 'out': 2, field: value}
+    payload = {'schema_version': 1, 'tracks': [{'id': 'track', 'type': 'video', 'items': [item]}], 'settings': {}, 'expected_version': 0}
+    response = client.put(f"/api/projects/{project['id']}/timeline", content=json.dumps(payload, allow_nan=True), headers={'content-type': 'application/json'})
+    assert response.status_code == 422
+
+
+def test_reversed_timeline_and_source_ranges_rejected() -> None:
+    project = client.post('/api/projects', json={'name': 'Reversed Ranges', 'width': 1280, 'height': 720, 'fps': 24, 'duration': 5}).json()
+    item = {'id': 'item', 'clipId': 'clip', 'start': 0, 'duration': 2, 'in': 0, 'out': 2, 'timelineStart': 3, 'timelineEnd': 2, 'sourceStart': 2, 'sourceEnd': 1}
+    response = client.put(f"/api/projects/{project['id']}/timeline", json={'schema_version': 1, 'tracks': [{'id': 'track', 'type': 'video', 'items': [item]}], 'settings': {}, 'expected_version': 0})
+    assert response.status_code == 422
 
 
 def test_timeline_schema_rejected() -> None:

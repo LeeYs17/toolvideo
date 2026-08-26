@@ -13,6 +13,7 @@ export type TimelineClip = {
   out: number;
   sourceStart?: number | null;
   sourceEnd?: number | null;
+  speed?: number | null;
 };
 
 export type TimelineTrack = {

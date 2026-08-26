@@ -5,6 +5,8 @@ import { Timeline } from './timeline';
 import { useTimelineStore } from '@/store/timeline-store';
 import { usePlaybackStore } from '@/store/playback-store';
 import { calculateTimelineDuration } from '@/lib/timeline-time';
+import { deleteClip, splitClip } from '@/lib/timeline-editing';
+import { useProjectStore } from '@/store/project-store';
 
 export type TimelinePanelProps = {
   mediaAssetMap: Record<string, { id: string; original_name: string }>;
@@ -14,6 +16,7 @@ export type TimelinePanelProps = {
 };
 
 export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }: TimelinePanelProps) {
+  const setSaveState = useProjectStore((state) => state.setSaveState);
   const { timeline } = useTimelineStore();
   const {
     currentTime,
@@ -47,6 +50,25 @@ export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }
 
   const tracks = timeline.tracks || [];
 
+  const commitTimeline = (nextTimeline: typeof timeline) => {
+    useTimelineStore.getState().commitTimeline({ ...timeline, tracks: nextTimeline.tracks, settings: { ...timeline.settings, ...nextTimeline.settings } });
+    setSaveState('dirty', 'Unsaved changes');
+  };
+  const splitSelected = () => {
+    if (!selectedClipId) return;
+    const result = splitClip(timeline, selectedClipId, currentTime);
+    if (!result.ok) return;
+    commitTimeline(result.timeline);
+    selectClip(result.rightClip?.id ?? null);
+  };
+  const deleteSelected = () => {
+    if (!selectedClipId) return;
+    const result = deleteClip(timeline, selectedClipId);
+    if (!result.ok) return;
+    commitTimeline(result.timeline);
+    selectClip(null);
+  };
+
   return (
     <Timeline
       tracks={tracks}
@@ -67,6 +89,9 @@ export function TimelinePanel({ mediaAssetMap, onZoom, pixelsPerSecond, onSeek }
       onZoom={onZoom}
       onPlayToggle={togglePlayback}
       onPlaybackRateChange={setPlaybackRate}
+      onCommitTimeline={commitTimeline}
+      onSplit={splitSelected}
+      onDelete={deleteSelected}
     />
   );
 }

@@ -14,6 +14,9 @@ export type TimelineToolbarProps = {
   onFitTimeline: () => void;
   onPlayToggle: () => void;
   onPlaybackRateChange: (rate: number) => void;
+  onSplit: () => void;
+  onDelete: () => void;
+  canEditSelection: boolean;
 };
 
 export function TimelineToolbar({
@@ -27,6 +30,9 @@ export function TimelineToolbar({
   onFitTimeline,
   onPlayToggle,
   onPlaybackRateChange,
+  onSplit,
+  onDelete,
+  canEditSelection,
 }: TimelineToolbarProps) {
   const zoomPercent = Math.round((pixelsPerSecond / 50) * 100);
 
@@ -55,6 +61,8 @@ export function TimelineToolbar({
           <option value={2}>2x</option>
           <option value={3}>3x</option>
         </select>
+        <button disabled={!canEditSelection} onClick={onSplit} className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 disabled:opacity-40" aria-label="Split selected clip">Split</button>
+        <button disabled={!canEditSelection} onClick={onDelete} className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-200 disabled:opacity-40" aria-label="Delete selected clip">Delete</button>
       </div>
 
       {/* Time display */}

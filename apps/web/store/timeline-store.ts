@@ -18,6 +18,7 @@ export type TimelineShape = {
       out: number;
       sourceStart?: number | null;
       sourceEnd?: number | null;
+      speed?: number | null;
     }>;
   }>;
   settings: Record<string, unknown>;
@@ -30,6 +31,7 @@ type TimelineStore = {
   setTimeline: (timeline: TimelineShape | null) => void;
   setDirty: (value: boolean) => void;
   updateTrack: (trackId: string, nextTrack: TimelineShape['tracks'][number]) => void;
+  commitTimeline: (timeline: TimelineShape) => void;
 };
 
 export const useTimelineStore = create<TimelineStore>((set, get) => ({
@@ -37,6 +39,7 @@ export const useTimelineStore = create<TimelineStore>((set, get) => ({
   isDirty: false,
   setTimeline: (timeline) => set({ timeline, isDirty: false }),
   setDirty: (isDirty) => set({ isDirty }),
+  commitTimeline: (timeline) => set({ timeline, isDirty: true }),
   updateTrack: (trackId, nextTrack) => {
     const timeline = get().timeline;
     if (!timeline) return;

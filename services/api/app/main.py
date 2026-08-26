@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.media_service import MAX_UPLOAD_BYTES, MEDIA_STORAGE_ROOT, upload_media_to_project
 from app.models import MediaAsset, Project, ProjectTimeline
-from app.schemas import ProjectCreate, ProjectUpdate, TimelinePutRequest
+from app.schemas import ProjectCreate, ProjectUpdate, TimelinePutRequest, TimelineTrack
 
 app = FastAPI(title="AI Video Editor API", version="0.1.0")
 from fastapi.middleware.cors import CORSMiddleware
@@ -77,6 +78,15 @@ def timeline_uses_media(db: Session, project_id: str, media_id: str) -> bool:
 @app.exception_handler(HTTPException)
 async def http_exception_handler(_request, exc: HTTPException) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content=exc.detail)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(_request, exc: RequestValidationError) -> JSONResponse:
+    errors = [
+        {'type': error['type'], 'loc': list(error['loc']), 'msg': error['msg']}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={'detail': errors})
 
 
 @app.get("/health")
@@ -244,7 +254,7 @@ def get_timeline(project_id: str, db: Session = Depends(get_db)) -> dict[str, An
     return {
         "project_id": project_id,
         "schema_version": timeline.schema_version,
-        "tracks": json.loads(timeline.tracks or '[]'),
+        "tracks": [TimelineTrack.model_validate(track).model_dump(mode='json', by_alias=True) for track in json.loads(timeline.tracks or '[]')],
         "settings": json.loads(timeline.settings or '{}'),
         "timeline_version": db.get(Project, project_id).timeline_version,
     }
@@ -270,7 +280,7 @@ def put_timeline(project_id: str, payload: TimelinePutRequest, db: Session = Dep
         db.add(timeline)
 
     timeline.schema_version = payload.schema_version
-    timeline.tracks = json.dumps([item.model_dump(mode='json') for item in payload.tracks], ensure_ascii=False)
+    timeline.tracks = json.dumps([item.model_dump(mode='json', by_alias=True) for item in payload.tracks], ensure_ascii=False)
     timeline.settings = json.dumps(payload.settings, ensure_ascii=False)
 
     project.timeline_version += 1

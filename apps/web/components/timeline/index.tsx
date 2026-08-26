@@ -7,6 +7,9 @@ import { TimelineTrack } from './track';
 import { TimelinePlayhead } from './playhead';
 import { calculateFitZoom } from '@/lib/timeline-time';
 import type { TimelineTrack as TimelineTrackType } from './types';
+import type { TimelinePayload, TimelineTrackItem } from '@/lib/api-client';
+import { applySnap, calculateSnapPoints, moveClipToTrack, trimClipEnd, trimClipStart, type EditingResult } from '@/lib/timeline-editing';
+import { useEditingStore } from '@/store/editing-store';
 
 const MIN_PIXELS_PER_SECOND = 10;
 const MAX_PIXELS_PER_SECOND = 500;
@@ -28,6 +31,9 @@ export type TimelineProps = {
   onZoom: (pixelsPerSecond: number) => void;
   onPlayToggle: () => void;
   onPlaybackRateChange: (rate: number) => void;
+  onCommitTimeline: (timeline: TimelinePayload) => void;
+  onSplit: () => void;
+  onDelete: () => void;
 };
 
 export function Timeline({
@@ -46,10 +52,90 @@ export function Timeline({
   onZoom,
   onPlayToggle,
   onPlaybackRateChange,
+  onCommitTimeline,
+  onSplit,
+  onDelete,
 }: TimelineProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(0);
+  const editing = useEditingStore();
+  const pendingResult = useRef<EditingResult | null>(null);
+  const capturedPointer = useRef<{ element: Element; pointerId: number } | null>(null);
+
+  const asTimeline = useCallback((): TimelinePayload => ({ schema_version: 1, timeline_version: 0, settings: { timelineEnd: timelineDuration }, tracks }), [tracks, timelineDuration]);
+
+  const startEditing = useCallback((operation: 'moving' | 'trimming-start' | 'trimming-end', clip: TimelineTrackItem, trackId: string, event: React.PointerEvent) => {
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    capturedPointer.current = { element: event.currentTarget, pointerId: event.pointerId };
+    pendingResult.current = null;
+    useEditingStore.getState().begin({ operation, clipId: clip.id, sourceTrackId: trackId, targetTrackId: trackId, originalClip: { ...clip }, pointerStart: { x: event.clientX, y: event.clientY } });
+  }, []);
+
+  useEffect(() => {
+    if (editing.operation === 'idle' || !editing.originalClip || !editing.pointerStart || !editing.clipId || !editing.sourceTrackId) return;
+    const sourceTimeline = asTimeline();
+    const originalStart = editing.originalClip.timelineStart ?? editing.originalClip.start;
+    const originalEnd = editing.originalClip.timelineEnd ?? originalStart + editing.originalClip.duration;
+    const points = calculateSnapPoints(sourceTimeline, currentTime, editing.clipId);
+
+    const onPointerMove = (event: PointerEvent) => {
+      const rawDelta = (event.clientX - editing.pointerStart!.x) / pixelsPerSecond;
+      let targetTime = editing.operation === 'trimming-end' ? originalEnd + rawDelta : originalStart + rawDelta;
+      let snap = event.altKey ? { time: targetTime, snapped: false, guide: null } : applySnap(targetTime, points, 8, pixelsPerSecond);
+      if (editing.operation === 'moving' && !event.altKey) {
+        const endSnap = applySnap(targetTime + (originalEnd - originalStart), points, 8, pixelsPerSecond);
+        if (endSnap.snapped && (!snap.snapped || Math.abs(endSnap.time - (targetTime + originalEnd - originalStart)) < Math.abs(snap.time - targetTime))) {
+          targetTime = endSnap.time - (originalEnd - originalStart); snap = { ...endSnap, time: targetTime };
+        } else targetTime = snap.time;
+      } else targetTime = snap.time;
+      let targetTrackId = editing.sourceTrackId!;
+      if (editing.operation === 'moving') {
+        const element = document.elementFromPoint?.(event.clientX, event.clientY);
+        targetTrackId = element?.closest<HTMLElement>('[data-track-id]')?.dataset.trackId ?? editing.sourceTrackId!;
+      }
+      const result = editing.operation === 'moving'
+        ? moveClipToTrack(sourceTimeline, editing.clipId!, targetTrackId, targetTime)
+        : editing.operation === 'trimming-start'
+          ? trimClipStart(sourceTimeline, editing.clipId!, targetTime)
+          : trimClipEnd(sourceTimeline, editing.clipId!, targetTime);
+      pendingResult.current = result;
+      const candidate = result.ok && result.clip ? result.clip : {
+        ...editing.originalClip!,
+        timelineStart: editing.operation === 'trimming-end' ? originalStart : Math.max(0, targetTime),
+        timelineEnd: editing.operation === 'trimming-start' ? originalEnd : editing.operation === 'moving' ? Math.max(0, targetTime) + (originalEnd - originalStart) : targetTime,
+      };
+      useEditingStore.getState().updateCandidate(candidate, { targetTrackId, hoverTrackId: targetTrackId, snapGuide: snap.guide, invalidReason: result.ok ? null : result.code });
+    };
+    const finish = () => {
+      const result = pendingResult.current;
+      if (result?.ok) onCommitTimeline(result.timeline);
+      pendingResult.current = null;
+      if (capturedPointer.current) { const { element, pointerId } = capturedPointer.current; if ('releasePointerCapture' in element) (element as Element & { releasePointerCapture: (id: number) => void }).releasePointerCapture(pointerId); capturedPointer.current = null; }
+      useEditingStore.getState().cancel();
+    };
+    const cancel = () => { pendingResult.current = null; if (capturedPointer.current) { const { element, pointerId } = capturedPointer.current; if ('releasePointerCapture' in element) (element as Element & { releasePointerCapture: (id: number) => void }).releasePointerCapture(pointerId); capturedPointer.current = null; } useEditingStore.getState().cancel(); };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finish, { once: true });
+    window.addEventListener('pointercancel', cancel, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', cancel);
+    };
+  }, [asTimeline, currentTime, editing.clipId, editing.operation, editing.originalClip, editing.pointerStart, editing.sourceTrackId, onCommitTimeline, pixelsPerSecond]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.matches('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key === 'Escape') { pendingResult.current = null; useEditingStore.getState().cancel(); return; }
+      if ((event.key === 's' || event.key === 'S') && selectedClipId) { event.preventDefault(); onSplit(); }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedClipId) { event.preventDefault(); onDelete(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onDelete, onSplit, selectedClipId]);
 
   useEffect(() => {
     const viewport = scrollContainerRef.current;
@@ -115,6 +201,9 @@ export function Timeline({
         onFitTimeline={handleFitTimeline}
         onPlayToggle={onPlayToggle}
         onPlaybackRateChange={onPlaybackRateChange}
+        onSplit={onSplit}
+        onDelete={onDelete}
+        canEditSelection={Boolean(selectedClipId)}
       />
 
       <div className="flex-1 flex flex-col overflow-hidden">
@@ -155,6 +244,11 @@ export function Timeline({
                     mediaAssetMap={mediaAssetMap}
                     onSelectClip={onSelectClip}
                     onSelectTrack={onSelectTrack}
+                    onEditStart={startEditing}
+                    candidateClip={editing.candidateClip}
+                    candidateTrackId={editing.targetTrackId}
+                    candidateInvalid={Boolean(editing.invalidReason)}
+                    isHoverTarget={editing.hoverTrackId === track.id}
                   />
                 ))}
 
@@ -165,6 +259,7 @@ export function Timeline({
                   headerWidth={TRACK_HEADER_WIDTH}
                   height={`${tracks.length * 64}px`}
                 />
+                {editing.snapGuide != null ? <div data-testid="snap-guide" className="pointer-events-none absolute top-0 z-30 w-px bg-fuchsia-400" style={{ left: `${TRACK_HEADER_WIDTH + editing.snapGuide * pixelsPerSecond}px`, height: `${tracks.length * 64}px` }} /> : null}
               </div>
             )}
           </div>
