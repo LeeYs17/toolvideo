@@ -135,3 +135,5 @@ def test_atempo_chain_and_progress_are_safe_monotonic():
     assert progress_percent('out_time_us=1000000',4,50)==50
     assert progress_percent('out_time_us=999999999',4,50)==99
     assert progress_percent('out_time_us=bad',4,20)==20
+    assert progress_percent('out_time_us=nan',4,20)==20
+    assert progress_percent('out_time_us=inf',4,20)==20

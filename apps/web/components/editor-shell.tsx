@@ -168,6 +168,8 @@ export function EditorShell() {
   const loadProject = async (projectId: string) => {
     const loadGeneration = ++loadGenerationRef.current;
     setLoadingProject(true);
+    setProject(null);
+    setTimeline(null);
     setProjectError(null);
     setSaveState('saved', null);
 

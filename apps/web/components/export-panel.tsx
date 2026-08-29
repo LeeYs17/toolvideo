@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiClient, type ProjectRecord, type RenderJobRecord, type TimelinePayload } from '@/lib/api-client';
 
 type Props = { api: ApiClient; project: ProjectRecord | null; timeline: TimelinePayload | null; isDirty: boolean };
 const terminal = new Set(['succeeded', 'failed', 'cancelled']);
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 export function ExportPanel({ api, project, timeline, isDirty }: Props) {
   const [open, setOpen] = useState(false);
@@ -15,7 +16,7 @@ export function ExportPanel({ api, project, timeline, isDirty }: Props) {
   const [error, setError] = useState<string | null>(null);
   const projectIdRef = useRef(project?.id);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     projectIdRef.current = project?.id;
     setJob(null); setError(null); setOpen(false); setSubmitting(false); setCancelling(false);
   }, [project?.id]);

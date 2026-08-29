@@ -50,6 +50,7 @@ class RenderWorker:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     process.kill()
+                    process.wait(timeout=2)
         self._queue.put(None)
         if self._thread:
             self._thread.join(timeout=3)
@@ -66,6 +67,7 @@ class RenderWorker:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait(timeout=2)
 
     def _run(self) -> None:
         while True:
@@ -111,10 +113,15 @@ class RenderWorker:
         except RenderValidationError as exc:
             self._fail(render_id, exc.code, str(exc))
             return
+        if self._cancel_requested(render_id):
+            self._cancelled(render_id, temp_path)
+            return
         stderr_lines: deque[str] = deque(maxlen=40)
         process = subprocess.Popen(args, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         with self._lock:
             self._processes[render_id] = process
+        if self._cancel_requested(render_id):
+            self.cancel(render_id)
         stderr_thread = threading.Thread(target=lambda: stderr_lines.extend(process.stderr or []), daemon=True)
         stderr_thread.start()
         progress = 1.0
@@ -134,6 +141,8 @@ class RenderWorker:
             current = db.get(RenderJob, render_id)
             if not current:
                 self._remove_partial(temp_path); db.rollback(); return
+            if current.status != "running":
+                self._remove_partial(temp_path); db.rollback(); return
             current.ffmpeg_exit_code = exit_code
             if current.cancellation_requested_at is not None or current.status == "cancelled":
                 current.status = "cancelled"; current.current_step = "cancelled"; current.finished_at = now(); self._remove_partial(temp_path); db.commit(); return
@@ -141,8 +150,38 @@ class RenderWorker:
                 current.status = "failed"; current.current_step = "failed"; current.error_code = "FFMPEG_FAILED"; current.error_message = "FFmpeg failed to render the timeline."; current.finished_at = now(); self._remove_partial(temp_path); db.commit(); return
             if final_path.exists():
                 current.status = "failed"; current.error_code = "RENDER_STORAGE_ERROR"; current.error_message = "Render output already exists."; current.finished_at = now(); self._remove_partial(temp_path); db.commit(); return
-            temp_path.replace(final_path)
-            current.status = "succeeded"; current.progress = 100; current.current_step = "complete"; current.output_size_bytes = final_path.stat().st_size; current.finished_at = now(); db.commit()
+            try:
+                resolved_temp = temp_path.resolve()
+                resolved_final = final_path.resolve()
+                resolved_temp.relative_to(root); resolved_final.relative_to(root)
+                if resolved_temp != temp_path.absolute() or resolved_final != final_path.absolute():
+                    raise ValueError("Render path changed during execution")
+                temp_path.replace(final_path)
+                current.status = "succeeded"; current.progress = 100; current.current_step = "complete"; current.output_size_bytes = final_path.stat().st_size; current.finished_at = now(); db.commit()
+            except ValueError:
+                db.rollback()
+                self._remove_partial(temp_path)
+                self._remove_partial(final_path)
+                self._fail(render_id, "RENDER_STORAGE_ERROR", "Render output path became invalid during execution.")
+                return
+            except Exception:
+                db.rollback()
+                self._remove_partial(temp_path)
+                self._remove_partial(final_path)
+                raise
+
+    @staticmethod
+    def _cancel_requested(render_id: str) -> bool:
+        with SessionLocal() as db:
+            job = db.get(RenderJob, render_id)
+            return bool(job and (job.status == "cancelled" or job.cancellation_requested_at is not None))
+
+    def _cancelled(self, render_id: str, temp_path: Path) -> None:
+        with SessionLocal() as db:
+            job = db.get(RenderJob, render_id)
+            if job and job.status in {"queued", "running", "cancelled"}:
+                job.status = "cancelled"; job.current_step = "cancelled"; job.finished_at = job.finished_at or now(); db.commit()
+        self._remove_partial(temp_path)
 
     def _fail(self, render_id: str, code: str, message: str) -> None:
         with SessionLocal() as db:

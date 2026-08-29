@@ -206,4 +206,6 @@ def progress_percent(line: str, duration: float, previous: float = 0) -> float:
         current = float(line.split("=", 1)[1]) / 1_000_000
     except ValueError:
         return previous
+    if not math.isfinite(current):
+        return previous
     return max(previous, min(99.0, max(0.0, current / duration * 100)))

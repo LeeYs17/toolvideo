@@ -3,6 +3,7 @@ import json
 import threading
 from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -157,3 +158,70 @@ def test_worker_shutdown_terminates_registered_process():
         def terminate(self): self.terminated=True
         def wait(self,timeout=None): return 1
     worker=RenderWorker(); process=Process(); worker._processes['job']=process; worker.stop(); assert process.terminated is True
+
+
+def test_cancel_requested_during_plan_build_prevents_ffmpeg_start(monkeypatch):
+    project,timeline=renderable_project(monkeypatch); job=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'draft','expected_timeline_version':timeline['timeline_version']}).json()
+    def cancel_during_build(*_args,**_kwargs):
+        with SessionLocal() as db:
+            record=db.get(RenderJob,job['id']); record.cancellation_requested_at=record.created_at; record.current_step='cancelling'; db.commit()
+        return ['ffmpeg']
+    popen=Mock(); monkeypatch.setattr('app.render_worker.build_ffmpeg_args',cancel_during_build); monkeypatch.setattr('app.render_worker.subprocess.Popen',popen)
+    RenderWorker()._render(job['id'])
+    with SessionLocal() as db: assert db.get(RenderJob,job['id']).status=='cancelled'
+    popen.assert_not_called()
+
+
+def test_worker_and_download_reject_output_symlink_escape(monkeypatch,tmp_path):
+    project,timeline=renderable_project(monkeypatch); job=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'draft','expected_timeline_version':timeline['timeline_version']}).json()
+    with SessionLocal() as db:
+        record=db.get(RenderJob,job['id']); output=MEDIA_STORAGE_ROOT/record.output_relative_path; output.parent.mkdir(parents=True,exist_ok=True)
+    outside=tmp_path/'outside.mp4'; outside.write_bytes(b'outside')
+    try:
+        output.symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f'symlink fixture is unavailable: {exc}')
+    try:
+        RenderWorker()._render(job['id'])
+        with SessionLocal() as db:
+            record=db.get(RenderJob,job['id']); assert record.status=='failed' and record.error_code=='RENDER_STORAGE_ERROR'; record.status='succeeded'; db.commit()
+        response=client.get(f"/api/renders/{job['id']}/file"); assert response.status_code==422 and response.json()['error']['code']=='INVALID_MEDIA_PATH'
+    finally:
+        output.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(('terminal','error_code'),[('failed','CONTROLLED_FAILURE'),('cancelled',None),('succeeded',None)])
+def test_finalization_never_overwrites_terminal_state(monkeypatch,terminal,error_code):
+    project,timeline=renderable_project(monkeypatch); job=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'draft','expected_timeline_version':timeline['timeline_version']}).json()
+    def arguments(_plan,_root,temp_path,_ffmpeg):
+        temp_path.parent.mkdir(parents=True,exist_ok=True); temp_path.write_bytes(b'complete'); return ['ffmpeg']
+    class Process:
+        stdout=iter(()); stderr=iter(())
+        def poll(self): return 0
+        def wait(self,timeout=None):
+            with SessionLocal() as db:
+                record=db.get(RenderJob,job['id']); record.status=terminal; record.current_step=terminal; record.error_code=error_code; db.commit()
+            return 0
+    monkeypatch.setattr('app.render_worker.build_ffmpeg_args',arguments); monkeypatch.setattr('app.render_worker.subprocess.Popen',lambda *_args,**_kwargs:Process())
+    RenderWorker()._render(job['id'])
+    with SessionLocal() as db:
+        record=db.get(RenderJob,job['id']); output=MEDIA_STORAGE_ROOT/record.output_relative_path
+        assert record.status==terminal and record.error_code==error_code and not output.exists() and not output.with_name('output.partial.mp4').exists()
+
+
+def test_cancel_after_ffmpeg_exit_before_rename_removes_partial(monkeypatch):
+    project,timeline=renderable_project(monkeypatch); job=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'draft','expected_timeline_version':timeline['timeline_version']}).json()
+    def arguments(_plan,_root,temp_path,_ffmpeg):
+        temp_path.parent.mkdir(parents=True,exist_ok=True); temp_path.write_bytes(b'complete'); return ['ffmpeg']
+    class Process:
+        stdout=iter(()); stderr=iter(())
+        def poll(self): return 0
+        def wait(self,timeout=None):
+            with SessionLocal() as db:
+                record=db.get(RenderJob,job['id']); record.cancellation_requested_at=record.created_at; record.current_step='cancelling'; db.commit()
+            return 0
+    monkeypatch.setattr('app.render_worker.build_ffmpeg_args',arguments); monkeypatch.setattr('app.render_worker.subprocess.Popen',lambda *_args,**_kwargs:Process())
+    RenderWorker()._render(job['id'])
+    with SessionLocal() as db:
+        record=db.get(RenderJob,job['id']); output=MEDIA_STORAGE_ROOT/record.output_relative_path
+        assert record.status=='cancelled' and not output.exists() and not output.with_name('output.partial.mp4').exists()

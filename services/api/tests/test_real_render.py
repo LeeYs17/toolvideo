@@ -58,6 +58,15 @@ def test_real_ffmpeg_video_image_gap_audio_mix_and_cancel(tmp_path, monkeypatch)
         streams=json.loads(subprocess.run(['ffprobe','-v','error','-show_entries','stream=codec_name','-of','json','-'],input=client.get(third['file_url']).content,capture_output=True,check=True).stdout)['streams']
         assert {'h264','aac'}.issubset({stream['codec_name'] for stream in streams})
         subprocess.run(['ffmpeg','-v','error','-i','pipe:0','-f','null','-'],input=client.get(third['file_url']).content,capture_output=True,check=True)
+        save([{'id':'video','type':'video','items':[item('snapshot','image',0,2.4,2.4)]}],2.4)
+        snapshot_version=version
+        with monkeypatch.context() as context:
+            context.setattr(worker_module.render_worker,'enqueue',lambda _render_id:None)
+            snapshot=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'draft','expected_timeline_version':snapshot_version}).json()
+        save([{'id':'video','type':'video','items':[item('new-version','image',0,.6,.6)]}],.6)
+        worker_module.RenderWorker()._render(snapshot['id']); snapshot=client.get(f"/api/renders/{snapshot['id']}").json(); assert snapshot['status']=='succeeded' and snapshot['timeline_version']==snapshot_version
+        snapshot_probe=json.loads(subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','json','-'],input=client.get(snapshot['file_url']).content,capture_output=True,check=True).stdout)
+        assert abs(float(snapshot_probe['format']['duration'])-2.4)<.15
         save([{'id':'video','type':'video','items':[item('long','image',0,60,60)]}],60)
         fourth=client.post(f"/api/projects/{project['id']}/renders",json={'preset':'high','expected_timeline_version':version}).json()
         deadline=time.time()+10
