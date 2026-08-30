@@ -51,4 +51,11 @@ describe('api client', () => {
       globalThis.XMLHttpRequest = originalXMLHttpRequest;
     }
   });
+
+  it('creates a render with only preset and saved timeline version', async () => {
+    const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({id:'r',status:'queued'}),{status:202,headers:{'content-type':'application/json'}}));
+    const client=new ApiClient('http://localhost:8000');const result=await client.createRender('project 1','high',7);
+    expect(result.ok).toBe(true);expect(fetchMock).toHaveBeenCalledWith('http://localhost:8000/api/projects/project%201/renders',expect.objectContaining({method:'POST',body:JSON.stringify({preset:'high',expected_timeline_version:7})}));
+    expect(client.getRenderFileUrl('render 1')).toBe('http://localhost:8000/api/renders/render%201/file');fetchMock.mockRestore();
+  });
 });

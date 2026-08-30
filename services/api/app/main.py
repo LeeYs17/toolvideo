@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
@@ -9,15 +12,26 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, get_db
 from app.media_service import MAX_UPLOAD_BYTES, MEDIA_STORAGE_ROOT, upload_media_to_project
-from app.models import MediaAsset, Project, ProjectTimeline
-from app.schemas import ProjectCreate, ProjectUpdate, TimelinePutRequest, TimelineTrack
+from app.models import MediaAsset, Project, ProjectTimeline, RenderJob
+from app.schemas import ProjectCreate, ProjectUpdate, RenderCreateRequest, TimelinePutRequest, TimelineTrack
+from app.render_engine import RenderValidationError, compile_render_plan
+from app.render_worker import render_worker
 
-app = FastAPI(title="AI Video Editor API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if int(os.getenv("WEB_CONCURRENCY", "1")) != 1:
+        raise RuntimeError("Phase 4A local render worker requires WEB_CONCURRENCY=1")
+    render_worker.start(recover_interrupted=True)
+    yield
+    render_worker.stop()
+
+
+app = FastAPI(title="AI Video Editor API", version="0.1.0", lifespan=lifespan)
 from fastapi.middleware.cors import CORSMiddleware
 
 default_cors_origins = 'http://localhost:3000,http://127.0.0.1:3000'
@@ -37,6 +51,20 @@ def error_payload(code: str, message: str, current_version: int | None = None) -
     if current_version is not None:
         payload["error"]["currentVersion"] = current_version
     return payload
+
+
+def render_job_payload(job: RenderJob) -> dict[str, Any]:
+    return {
+        "id": job.id, "project_id": job.project_id, "timeline_version": job.timeline_version,
+        "status": job.status, "progress": job.progress, "current_step": job.current_step,
+        "output_size_bytes": job.output_size_bytes, "duration_seconds": job.duration_seconds,
+        "preset": job.preset, "error_code": job.error_code, "error_message": job.error_message,
+        "ffmpeg_exit_code": job.ffmpeg_exit_code, "created_at": job.created_at.isoformat(),
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        "cancellation_requested_at": job.cancellation_requested_at.isoformat() if job.cancellation_requested_at else None,
+        "file_url": f"/api/renders/{job.id}/file" if job.status == "succeeded" else None,
+    }
 
 
 def get_project_or_404(db: Session, project_id: str) -> Project:
@@ -482,3 +510,83 @@ def get_media_thumbnail(project_id: str, media_id: str, db: Session = Depends(ge
     if not thumbnail_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_payload("MEDIA_NOT_FOUND", "Thumbnail file is missing."))
     return FileResponse(str(thumbnail_path), media_type='image/jpeg', filename=f'{asset.id}.jpg')
+
+
+@app.post("/api/projects/{project_id}/renders", status_code=status.HTTP_202_ACCEPTED)
+def create_render(project_id: str, payload: RenderCreateRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    project = get_project_or_404(db, project_id)
+    if project.timeline_version != payload.expected_timeline_version:
+        raise HTTPException(status_code=409, detail=error_payload("TIMELINE_VERSION_CONFLICT", "Save the current timeline before rendering.", project.timeline_version))
+    timeline_record = db.get(ProjectTimeline, project_id)
+    if timeline_record is None:
+        raise HTTPException(status_code=404, detail=error_payload("TIMELINE_NOT_FOUND", "Timeline not found."))
+    if not (os.getenv("FFMPEG_PATH") or shutil.which("ffmpeg")):
+        raise HTTPException(status_code=503, detail=error_payload("FFMPEG_NOT_AVAILABLE", "FFmpeg is not available."))
+    if not (os.getenv("FFPROBE_PATH") or shutil.which("ffprobe")):
+        raise HTTPException(status_code=503, detail=error_payload("FFPROBE_NOT_AVAILABLE", "FFprobe is not available."))
+    tracks = json.loads(timeline_record.tracks or "[]")
+    media_ids = {item.get("mediaAssetId") for track in tracks for item in track.get("items", []) if item.get("mediaAssetId")}
+    assets = {asset.id: asset for asset in db.execute(select(MediaAsset).where(MediaAsset.id.in_(media_ids))).scalars().all()} if media_ids else {}
+    render_id = str(uuid4())
+    try:
+        plan = compile_render_plan(render_id, project, {"tracks": tracks, "settings": json.loads(timeline_record.settings or "{}")}, assets, MEDIA_STORAGE_ROOT, payload.preset)
+    except RenderValidationError as exc:
+        raise HTTPException(status_code=422, detail=error_payload(exc.code, str(exc))) from exc
+    output_path = (MEDIA_STORAGE_ROOT / plan.output_relative_path).resolve()
+    if output_path.exists():
+        raise HTTPException(status_code=409, detail=error_payload("RENDER_STORAGE_ERROR", "Render output already exists."))
+    job = RenderJob(id=render_id, project_id=project_id, timeline_version=project.timeline_version, status="queued", progress=0, current_step="queued", output_relative_path=plan.output_relative_path, duration_seconds=plan.duration, preset=payload.preset, plan_json=json.dumps(plan.to_dict(), ensure_ascii=False))
+    db.add(job); db.commit(); db.refresh(job)
+    response = render_job_payload(job)
+    render_worker.enqueue(job.id)
+    return response
+
+
+@app.get("/api/projects/{project_id}/renders")
+def list_renders(project_id: str, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    get_project_or_404(db, project_id)
+    jobs = db.execute(select(RenderJob).where(RenderJob.project_id == project_id).order_by(RenderJob.created_at.desc())).scalars().all()
+    return [render_job_payload(job) for job in jobs]
+
+
+@app.get("/api/renders/{render_id}")
+def get_render(render_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    job = db.get(RenderJob, render_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=error_payload("RENDER_NOT_FOUND", "Render job not found."))
+    return render_job_payload(job)
+
+
+@app.post("/api/renders/{render_id}/cancel")
+def cancel_render(render_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    job = db.get(RenderJob, render_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=error_payload("RENDER_NOT_FOUND", "Render job not found."))
+    if job.status == "queued":
+        cancelled_at = datetime.now(timezone.utc)
+        db.execute(update(RenderJob).where(RenderJob.id == render_id, RenderJob.status == "queued").values(status="cancelled", current_step="cancelled", cancellation_requested_at=cancelled_at, finished_at=cancelled_at))
+        db.commit(); db.refresh(job)
+    if job.status == "running":
+        if job.cancellation_requested_at is None:
+            requested_at = datetime.now(timezone.utc)
+            db.execute(update(RenderJob).where(RenderJob.id == render_id, RenderJob.status == "running", RenderJob.cancellation_requested_at.is_(None)).values(cancellation_requested_at=requested_at, current_step="cancelling")); db.commit(); db.refresh(job)
+        if job.status == "running":
+            render_worker.cancel(render_id)
+    return render_job_payload(job)
+
+
+@app.get("/api/renders/{render_id}/file")
+def get_render_file(render_id: str, db: Session = Depends(get_db)) -> FileResponse:
+    job = db.get(RenderJob, render_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=error_payload("RENDER_NOT_FOUND", "Render job not found."))
+    if job.status != "succeeded" or not job.output_relative_path:
+        raise HTTPException(status_code=409, detail=error_payload("RENDER_NOT_READY", "Render output is not ready."))
+    root = MEDIA_STORAGE_ROOT.resolve(); expected_root = (root / "projects" / job.project_id / "exports" / job.id).resolve(); output = (root / job.output_relative_path).resolve()
+    try:
+        expected_root.relative_to(root); output.relative_to(expected_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=error_payload("INVALID_MEDIA_PATH", "Render path is invalid.")) from exc
+    if not output.is_file():
+        raise HTTPException(status_code=404, detail=error_payload("MEDIA_FILE_MISSING", "Render output is missing."))
+    return FileResponse(str(output), media_type="video/mp4", filename=f"render-{job.id}.mp4")

@@ -10,6 +10,7 @@ import { useProjectStore } from '@/store/project-store';
 import { useTimelineStore } from '@/store/timeline-store';
 import { usePlaybackStore } from '@/store/playback-store';
 import { TimelinePanel } from './timeline-panel';
+import { ExportPanel } from './export-panel';
 import { historyIsDirty, useHistoryStore } from '@/store/history-store';
 import { buildRecoveryRecord, deleteRecovery, getRecovery, putRecovery, shouldOfferRecovery, type RecoveryRecord } from '@/lib/recovery-storage';
 
@@ -167,6 +168,8 @@ export function EditorShell() {
   const loadProject = async (projectId: string) => {
     const loadGeneration = ++loadGenerationRef.current;
     setLoadingProject(true);
+    setProject(null);
+    setTimeline(null);
     setProjectError(null);
     setSaveState('saved', null);
 
@@ -521,6 +524,7 @@ export function EditorShell() {
               >
                 {saveState === 'saving' ? 'Saving...' : 'Save'}
               </button>
+              <ExportPanel api={api} project={project} timeline={timeline} isDirty={isDirty} />
             </div>
 
             {project ? (
